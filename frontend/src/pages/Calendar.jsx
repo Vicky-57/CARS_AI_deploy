@@ -223,7 +223,10 @@ function EventPill({ m, onClick }) {
 
   return (
     <div
-      onClick={() => onClick && onClick(m)}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (onClick) onClick(m);
+      }}
       title={`${m.title}${m.client_name ? ' · ' + m.client_name : ''}`}
       style={{
         background: bg,
@@ -265,7 +268,13 @@ function WeekView({ meetings, weekStart, onEventClick, onDayClick }) {
           return (
             <div
               key={day.toISOString()}
-              onClick={() => onDayClick && onDayClick(day)}
+              onClick={() => {
+                if (dayMeetings.length === 1 && onEventClick) {
+                  onEventClick(dayMeetings[0]);
+                } else if (onDayClick) {
+                  onDayClick(day);
+                }
+              }}
               style={{
                 borderRadius: 'var(--radius)',
                 border: isToday ? '1.5px solid var(--primary)' : '1px solid var(--border)',
@@ -320,7 +329,13 @@ function MonthView({ meetings, currentMonth, onEventClick, onDayClick }) {
           return (
             <div
               key={day.toISOString()}
-              onClick={() => onDayClick && onDayClick(day)}
+              onClick={() => {
+                if (dayMeetings.length === 1 && onEventClick) {
+                  onEventClick(dayMeetings[0]);
+                } else if (onDayClick) {
+                  onDayClick(day);
+                }
+              }}
               style={{
                 borderRadius: 'var(--radius-sm)',
                 border: `1px solid ${isToday ? 'var(--primary)' : 'var(--border)'}`,
@@ -376,22 +391,28 @@ function DayPanel({ day, meetings, onEdit, onDelete, onClose }) {
             const isGoogle = m.source === 'google';
             const isOutlook = m.source === 'outlook';
             const isOnsite = m.location_type === 'OFFLINE_ONSITE';
+            const isEditable = !isGoogle && !isOutlook;
             return (
-              <div key={m.id} style={{
-                background: 'var(--bg-canvas)',
-                borderRadius: 'var(--radius)',
-                border: '1px solid var(--border)',
-                padding: '14px',
-                marginBottom: 12,
-              }}>
+              <div
+                key={m.id}
+                onClick={() => { if (isEditable && onEdit) onEdit(m); }}
+                style={{
+                  background: 'var(--bg-canvas)',
+                  borderRadius: 'var(--radius)',
+                  border: '1px solid var(--border)',
+                  padding: '14px',
+                  marginBottom: 12,
+                  cursor: isEditable ? 'pointer' : 'default',
+                }}
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
                   <div style={{ fontWeight: 600, fontSize: '0.875rem', color: 'var(--text-primary)' }}>
                     {m.title}
                   </div>
-                  {!isGoogle && !isOutlook && (
+                  {isEditable && (
                     <div style={{ display: 'flex', gap: 4 }}>
-                      <button className="btn-icon" onClick={() => onEdit(m)} title="Edit" style={{ padding: 4 }}><Pencil size={13} color="var(--text-muted)" /></button>
-                      <button className="btn-icon" onClick={() => onDelete(m.id)} title="Delete" style={{ padding: 4 }}><Trash2 size={13} color="var(--danger)" /></button>
+                      <button className="btn-icon" onClick={(e) => { e.stopPropagation(); onEdit(m); }} title="Edit" style={{ padding: 4 }}><Pencil size={13} color="var(--text-muted)" /></button>
+                      <button className="btn-icon" onClick={(e) => { e.stopPropagation(); onDelete(m.id); }} title="Delete" style={{ padding: 4 }}><Trash2 size={13} color="var(--danger)" /></button>
                     </div>
                   )}
                 </div>
