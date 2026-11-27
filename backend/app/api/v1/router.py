@@ -9,7 +9,7 @@ api_router = APIRouter(prefix="/api/v1")
 
 # ─── Core Auth & Settings ─────────────────────────────────────────────────────
 api_router.include_router(auth.router)
-api_router.include_router(google_auth.router)    # Google Drive OAuth only
+api_router.include_router(google_auth.router)    # Unified Google OAuth (Drive + Calendar)
 
 # ─── Outlook 365 Email & Calendar ────────────────────────────────────────────
 api_router.include_router(outlook.router)

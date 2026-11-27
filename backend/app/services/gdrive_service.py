@@ -250,3 +250,51 @@ async def upload_approved_contract_to_drive(
     except Exception as e:
         logger.error(f"Google Drive upload error: {e}")
         return {"success": False, "error": str(e)}
+
+
+def sync_drive_workspace() -> Dict:
+    """
+    Ensure the root 'CAR-AGENTS' Drive folder and active project folder
+    structures exist so Google Drive is immediately initialized and synced.
+    """
+    if not is_connected():
+        return {"connected": False, "projects_synced": 0}
+
+    try:
+        root_id = _get_or_create_root_folder()
+    except Exception as e:
+        logger.warning(f"Google Drive root folder sync failed: {e}")
+        return {"connected": False, "projects_synced": 0, "error": str(e)}
+
+    synced = 0
+    try:
+        from database import get_supabase
+        projects = (
+            get_supabase()
+            .table("projects")
+            .select("id, client_name, status")
+            .neq("status", "COMPLETED")
+            .order("created_at", desc=True)
+            .limit(25)
+            .execute()
+            .data or []
+        )
+        for p in projects:
+            pid = p.get("id")
+            cname = p.get("client_name") or "Client"
+            if not pid:
+                continue
+            try:
+                create_customer_folder_structure(cname, str(pid), create_subfolders=True)
+                synced += 1
+            except Exception as pe:
+                logger.warning(f"Drive folder sync skipped for project {pid}: {pe}")
+    except Exception as e:
+        logger.warning(f"Could not query projects for Drive sync: {e}")
+
+    return {
+        "connected": True,
+        "root_folder_id": root_id,
+        "root_folder_url": f"https://drive.google.com/drive/folders/{root_id}",
+        "projects_synced": synced,
+    }

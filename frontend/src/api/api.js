@@ -542,9 +542,25 @@ export const api = {
   extractVehicleSpecs:  (formData) => aiUpload('/api/ocr/vehicle-specs', formData),
   classifyIntent:       (message)  => aiPost('/classify-intent', { message }),
 
-  // ── GOOGLE DRIVE OAUTH2 ───────────────────────────────────────────────────
-  googleAuthUrl: () => fetch(`${AI_URL}/api/v1/auth/google/url`).then(r => r.json()),
+  // ── GOOGLE WORKSPACE OAUTH2 (DRIVE + CALENDAR) ────────────────────────────
+  googleAuthUrl: () => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return fetch(`${AI_URL}/api/v1/auth/google/url?frontend_origin=${encodeURIComponent(origin)}`).then(r => r.json());
+  },
   googleAuthStatus: () => fetch(`${AI_URL}/api/v1/auth/google/status`).then(r => r.json()),
+  syncGoogleWorkspace: () => aiPost('/api/v1/auth/google/sync', {}),
+
+  getGoogleCalendarEvents: (timeMin, timeMax) => {
+    const params = new URLSearchParams();
+    if (timeMin) params.append('time_min', timeMin);
+    if (timeMax) params.append('time_max', timeMax);
+    return fetch(`${AI_URL}/api/v1/meetings/google-events?${params}`).then(r => r.json());
+  },
+  checkGoogleFreeBusy: (startIso, endIso) =>
+    aiPost('/api/v1/meetings/google-freebusy', { start_time: startIso, end_time: endIso }),
+  syncMeeting: (meetingId) => aiPost(`/api/v1/meetings/${meetingId}/sync-google`, {}),
+  unsyncMeeting: (meetingId) =>
+    fetch(`${AI_URL}/api/v1/meetings/${meetingId}/sync-google`, { method: 'DELETE' }).then(r => r.json()),
 
   getOutlookCalendarEvents: (timeMin, timeMax) => {
     const params = new URLSearchParams();

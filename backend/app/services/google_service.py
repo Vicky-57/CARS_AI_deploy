@@ -14,6 +14,7 @@ Responsibilities:
 """
 import urllib.parse
 import urllib.request
+import urllib.error
 import json
 import base64
 import logging
@@ -31,8 +32,8 @@ AUTH_ROW_ID = "maxim_main"
 
 # ─── OAuth URL building ────────────────────────────────────────────────────────
 
-def build_auth_url() -> str:
-    """Build the Google OAuth consent URL strictly for Drive file access."""
+def build_auth_url(state: str = "google-workspace-sync") -> str:
+    """Build the Google OAuth consent URL for Drive & Calendar access."""
     params = {
         "client_id": settings.GOOGLE_CLIENT_ID,
         "redirect_uri": settings.GOOGLE_REDIRECT_URI,
@@ -41,7 +42,7 @@ def build_auth_url() -> str:
         "access_type": "offline",
         "prompt": "consent",
         "include_granted_scopes": "true",
-        "state": "google-drive-sync",
+        "state": state,
     }
     return f"{settings.GOOGLE_AUTH_URI}?{urllib.parse.urlencode(params)}"
 
@@ -88,9 +89,12 @@ def _store_tokens(token_data: Dict) -> None:
         except Exception as e:
             logger.warning(f"Could not decode id_token: {e}")
 
+    existing_tokens = _load_tokens() or {}
+    refresh_token = token_data.get("refresh_token") or existing_tokens.get("refresh_token")
+
     payload = {
         "id": AUTH_ROW_ID,
-        "refresh_token": token_data.get("refresh_token"),
+        "refresh_token": refresh_token,
         "access_token": token_data.get("access_token"),
         "token_expiry": expires_at.isoformat(),
         "connected_at": datetime.utcnow().isoformat(),
@@ -185,3 +189,27 @@ def _get_valid_access_token() -> Optional[str]:
     except Exception as e:
         logger.warning(f"Could not refresh Google Drive token: {e}")
         return None
+
+
+def check_services_access() -> Dict[str, bool]:
+    """Verify whether the current Google token has working access to Drive and Calendar."""
+    token = _get_valid_access_token()
+    if not token:
+        return {"drive_connected": False, "calendar_connected": False}
+
+    def _probe(url: str) -> bool:
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return 200 <= r.status < 300
+        except urllib.error.HTTPError as he:
+            logger.debug(f"Google service probe {url} returned HTTP {he.code}")
+            return False
+        except Exception as e:
+            logger.debug(f"Google service probe {url} error: {e}")
+            return False
+
+    return {
+        "drive_connected": _probe("https://www.googleapis.com/drive/v3/about?fields=user"),
+        "calendar_connected": _probe("https://www.googleapis.com/calendar/v3/calendars/primary"),
+    }

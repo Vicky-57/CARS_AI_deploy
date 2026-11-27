@@ -217,9 +217,9 @@ function EventPill({ m, onClick }) {
   const isOutlook = m.source === 'outlook';
   const isOnsite = m.location_type === 'OFFLINE_ONSITE';
 
-  const bg = isGoogle || isOutlook ? '#f0fdf4' : isOnsite ? '#fffbeb' : '#f8fafc';
-  const color = isGoogle || isOutlook ? '#166534' : isOnsite ? '#92400e' : '#18181b';
-  const border = isGoogle || isOutlook ? '#bbf7d0' : isOnsite ? '#fde68a' : '#e5e7eb';
+  const bg = isGoogle ? '#eff6ff' : isOutlook ? '#f0fdf4' : isOnsite ? '#fffbeb' : '#f8fafc';
+  const color = isGoogle ? '#1d4ed8' : isOutlook ? '#166534' : isOnsite ? '#92400e' : '#18181b';
+  const border = isGoogle ? '#bfdbfe' : isOutlook ? '#bbf7d0' : isOnsite ? '#fde68a' : '#e5e7eb';
 
   return (
     <div
@@ -442,6 +442,7 @@ export default function CalendarPage() {
   const today = new Date();
   const [supabaseMeetings, setSupabaseMeetings] = useState([]);
   const [outlookEvents, setOutlookEvents] = useState([]);
+  const [googleEvents, setGoogleEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [showModal, setShowModal] = useState(false);
@@ -451,30 +452,38 @@ export default function CalendarPage() {
   const [currentMonth, setCurrentMonth] = useState(startOfMonth(today));
   const [selectedDay, setSelectedDay] = useState(null);
   const [outlookConnected, setOutlookConnected] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(false);
 
   // Confirm dialog state
   const [confirmDialog, setConfirmDialog] = useState({ open: false, title: '', message: '', onConfirm: null });
   const openConfirm = (cfg) => setConfirmDialog({ open: true, variant: 'danger', ...cfg });
   const closeConfirm = () => setConfirmDialog(d => ({ ...d, open: false }));
 
-  // Merge Supabase Portal meetings + Outlook events
-  const allMeetings = [...supabaseMeetings, ...outlookEvents];
+  // Merge Supabase Portal meetings + Outlook events + Google Calendar events
+  const allMeetings = [...supabaseMeetings, ...outlookEvents, ...googleEvents];
 
   const loadData = async (silent = false) => {
     if (!silent) setLoading(true);
     else setRefreshing(true);
     try {
-      const sbData = await api.getMeetings();
-      setSupabaseMeetings(sbData || []);
-
       const timeMin = viewMode === 'week' ? currentWeek.toISOString() : startOfMonth(currentMonth).toISOString();
       const timeMax = viewMode === 'week' ? addDays(currentWeek, 7).toISOString() : endOfMonth(currentMonth).toISOString();
 
-      if (api.getOutlookCalendarEvents) {
-        const oRes = await api.getOutlookCalendarEvents(timeMin, timeMax).catch(() => ({ events: [], connected: false }));
-        setOutlookEvents(oRes.events || []);
-        setOutlookConnected(!!oRes.connected);
-      }
+      const [sbData, oRes, gRes] = await Promise.all([
+        api.getMeetings(),
+        api.getOutlookCalendarEvents
+          ? api.getOutlookCalendarEvents(timeMin, timeMax).catch(() => ({ events: [], connected: false }))
+          : Promise.resolve({ events: [], connected: false }),
+        api.getGoogleCalendarEvents
+          ? api.getGoogleCalendarEvents(timeMin, timeMax).catch(() => ({ events: [], connected: false }))
+          : Promise.resolve({ events: [], connected: false }),
+      ]);
+
+      setSupabaseMeetings((sbData || []).filter(m => (m.status || 'SCHEDULED').toUpperCase() !== 'CANCELLED'));
+      setOutlookEvents(oRes.events || []);
+      setOutlookConnected(!!oRes.connected);
+      setGoogleEvents(gRes.events || []);
+      setGoogleConnected(!!gRes.connected);
     } catch (e) {
       console.error('Calendar load error:', e);
     } finally {
@@ -561,6 +570,10 @@ export default function CalendarPage() {
             ))}
           </div>
 
+          <span className={`badge ${googleConnected ? 'badge-success' : 'badge-neutral'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {googleConnected ? <><CheckCircle size={12} /> Google Synced</> : <><AlertTriangle size={12} /> Google Offline</>}
+          </span>
+
           <span className={`badge ${outlookConnected ? 'badge-success' : 'badge-neutral'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
             {outlookConnected ? <><CheckCircle size={12} /> Outlook Synced</> : <><AlertTriangle size={12} /> Outlook Offline</>}
           </span>
@@ -606,19 +619,20 @@ export default function CalendarPage() {
             <Calendar size={15} /> Today ({format(today, 'dd/MM/yyyy')}):
           </div>
           {todayMeetings.map(m => {
+            const isGoogle = m.source === 'google';
             const isOutlook = m.source === 'outlook';
             const isOnsite = m.location_type === 'OFFLINE_ONSITE';
             return (
               <div key={m.id} onClick={() => { setSelectedDay(today); }} style={{
-                background: isOutlook ? '#f0fdf4' : isOnsite ? '#fffbeb' : 'var(--bg-canvas)',
-                color: isOutlook ? '#166534' : isOnsite ? '#92400e' : 'var(--text-primary)',
+                background: isGoogle ? '#eff6ff' : isOutlook ? '#f0fdf4' : isOnsite ? '#fffbeb' : 'var(--bg-canvas)',
+                color: isGoogle ? '#1d4ed8' : isOutlook ? '#166534' : isOnsite ? '#92400e' : 'var(--text-primary)',
                 borderRadius: 'var(--radius-sm)',
                 padding: '4px 10px', fontSize: '0.75rem', fontWeight: 600, cursor: 'pointer',
-                border: `1px solid ${isOutlook ? '#bbf7d0' : isOnsite ? '#fde68a' : 'var(--border)'}`,
+                border: `1px solid ${isGoogle ? '#bfdbfe' : isOutlook ? '#bbf7d0' : isOnsite ? '#fde68a' : 'var(--border)'}`,
                 display: 'flex', alignItems: 'center', gap: 5,
               }}>
                 <span>{format(new Date(m.start_time), 'HH:mm')}</span> {m.title}
-                {isOutlook && <Calendar size={11} style={{ opacity: 0.8 }} />}
+                {(isGoogle || isOutlook) && <Calendar size={11} style={{ opacity: 0.8 }} />}
               </div>
             );
           })}
@@ -645,88 +659,89 @@ export default function CalendarPage() {
           )}
 
           {/* Legend */}
-          <div style={{ display: 'flex', gap: 16, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: '#bbf7d0', border: '1px solid #166534' }} />Outlook Calendar</span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--bg-canvas)', border: '1px solid var(--border)' }} />Portal Meeting (Online)</span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: '#fffbeb', border: '1px solid #d97706' }} />Portal Meeting (Onsite)</span>
+            <div style={{ display: 'flex', gap: 16, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', fontSize: '0.72rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: '#bfdbfe', border: '1px solid #1d4ed8' }} />Google Calendar</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: '#bbf7d0', border: '1px solid #166534' }} />Outlook Calendar</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: 'var(--bg-canvas)', border: '1px solid var(--border)' }} />Portal Meeting (Online)</span>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: 2, background: '#fffbeb', border: '1px solid #d97706' }} />Portal Meeting (Onsite)</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Upcoming list */}
-      <div className="card">
-        <div className="card-header">
-          <span className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.9rem' }}>
-            <Clock size={15} /> Upcoming Appointments ({upcoming.length})
-          </span>
-        </div>
-        <div className="card-body">
-          {upcoming.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>
-              <Calendar size={28} style={{ opacity: 0.3, marginBottom: 8 }} />
-              <div>No upcoming meetings.</div>
-            </div>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
-              {upcoming.map(m => {
-                const isGoogle = m.source === 'google';
-                const isOutlook = m.source === 'outlook';
-                const isOnsite = m.location_type === 'OFFLINE_ONSITE';
-                return (
-                  <div key={m.id} style={{
-                    padding: '12px 14px', borderRadius: 'var(--radius)',
-                    background: 'var(--surface)',
-                    border: '1px solid var(--border)',
-                    display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start',
-                    cursor: 'pointer',
-                  }}
-                    onClick={() => handleEventClick(m)}
-                  >
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        {m.title}
-                        {isGoogle && <span className="badge badge-info" style={{ fontSize: '0.6rem', padding: '1px 5px' }}>Google</span>}
-                        {isOutlook && <span className="badge badge-success" style={{ fontSize: '0.6rem', padding: '1px 5px' }}>Outlook</span>}
-                      </div>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
-                          <Clock size={12} /> {format(new Date(m.start_time), 'EEE, MMM d · HH:mm')} – {format(new Date(m.end_time), 'HH:mm')}
+        {/* Upcoming list */}
+        <div className="card">
+          <div className="card-header">
+            <span className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.9rem' }}>
+              <Clock size={15} /> Upcoming Appointments ({upcoming.length})
+            </span>
+          </div>
+          <div className="card-body">
+            {upcoming.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted)', fontSize: '0.8125rem' }}>
+                <Calendar size={28} style={{ opacity: 0.3, marginBottom: 8 }} />
+                <div>No upcoming meetings.</div>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 10 }}>
+                {upcoming.map(m => {
+                  const isGoogle = m.source === 'google';
+                  const isOutlook = m.source === 'outlook';
+                  const isOnsite = m.location_type === 'OFFLINE_ONSITE';
+                  return (
+                    <div key={m.id} style={{
+                      padding: '12px 14px', borderRadius: 'var(--radius)',
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                      display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start',
+                      cursor: 'pointer',
+                    }}
+                      onClick={() => handleEventClick(m)}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                          {m.title}
+                          {isGoogle && <span className="badge badge-info" style={{ fontSize: '0.6rem', padding: '1px 5px' }}>Google</span>}
+                          {isOutlook && <span className="badge badge-success" style={{ fontSize: '0.6rem', padding: '1px 5px' }}>Outlook</span>}
                         </div>
-                        {m.client_name && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}><User size={12} /> {m.client_name}</div>}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <Clock size={12} /> {format(new Date(m.start_time), 'EEE, MMM d · HH:mm')} – {format(new Date(m.end_time), 'HH:mm')}
+                          </div>
+                          {m.client_name && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}><User size={12} /> {m.client_name}</div>}
+                        </div>
                       </div>
+                      {!isGoogle && !isOutlook && (
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          <button className="btn-icon" onClick={(e) => { e.stopPropagation(); setEditing(m); setShowModal(true); }} title="Edit" style={{ padding: 4 }}><Pencil size={12} color="var(--text-muted)" /></button>
+                          <button className="btn-icon" onClick={(e) => { e.stopPropagation(); cancel(m.id); }} title="Delete" style={{ padding: 4 }}><Trash2 size={12} color="var(--danger)" /></button>
+                        </div>
+                      )}
                     </div>
-                    {!isGoogle && !isOutlook && (
-                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                        <button className="btn-icon" onClick={(e) => { e.stopPropagation(); setEditing(m); setShowModal(true); }} title="Edit" style={{ padding: 4 }}><Pencil size={12} color="var(--text-muted)" /></button>
-                        <button className="btn-icon" onClick={(e) => { e.stopPropagation(); cancel(m.id); }} title="Delete" style={{ padding: 4 }}><Trash2 size={12} color="var(--danger)" /></button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
+
+        {/* Day panel */}
+        {selectedDay && (
+          <DayPanel
+            day={selectedDay}
+            meetings={allMeetings}
+            onEdit={m => { setEditing(m); setShowModal(true); setSelectedDay(null); }}
+            onDelete={cancel}
+            onClose={() => setSelectedDay(null)}
+          />
+        )}
+
+        {showModal && (
+          <MeetingModal
+            meeting={editing || undefined}
+            onClose={() => { setShowModal(false); setEditing(null); }}
+            onSaved={() => loadData(true)}
+          />
+        )}
       </div>
-
-      {/* Day panel */}
-      {selectedDay && (
-        <DayPanel
-          day={selectedDay}
-          meetings={allMeetings}
-          onEdit={m => { setEditing(m); setShowModal(true); setSelectedDay(null); }}
-          onDelete={cancel}
-          onClose={() => setSelectedDay(null)}
-        />
-      )}
-
-      {showModal && (
-        <MeetingModal
-          meeting={editing || undefined}
-          onClose={() => { setShowModal(false); setEditing(null); }}
-          onSaved={() => loadData(true)}
-        />
-      )}
-    </div>
-  );
+      );
 }
