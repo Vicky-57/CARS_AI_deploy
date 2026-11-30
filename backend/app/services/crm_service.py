@@ -17,6 +17,7 @@ VALID_STAGES = [
     "Intake & Onboarding",
     "Sourcing & Inspection",
     "Negotiation & Contract",
+    "Contract & Escrow",
     "Marketing & Listing",
     "Completed & Delivered",
 ]

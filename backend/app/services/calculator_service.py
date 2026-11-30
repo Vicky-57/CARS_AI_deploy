@@ -23,7 +23,7 @@ def calculate_net_profit(
     Calculates total expenses, labor costs, project investment, and net profit.
     """
     total_expenses = sum(float(item.get("amount", 0.0)) for item in expenses)
-    total_labor_hours = sum(float(item.get("hours_spent", 0.0)) for item in labor_entries)
+    total_labor_hours = sum(float(item.get("hours_spent", item.get("hours", 0.0))) for item in labor_entries)
     
     rate = hourly_rate if hourly_rate and hourly_rate > 0 else 20.0
     total_labor_cost = total_labor_hours * rate

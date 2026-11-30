@@ -191,12 +191,12 @@ def _extract_regex_params(subject: str, body: str) -> Dict:
         params["buyer_offer_price"] = m_offer.group(1).strip()
 
     m_view_time = re.search(
-        r"(?:besichtigung|probefahrt|anschauen|viewing|termin).{0,35}?\b(heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|\d{1,2}[:.]\d{2}\s*uhr)",
+        r"(?:(?:besichtigung|probefahrt|anschauen|viewing|termin).{0,35}?\b(heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|\d{1,2}[:.]\d{2}\s*uhr)|\b(heute|morgen|übermorgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|\d{1,2}\.\d{1,2}\.(?:\d{2,4})?|\d{1,2}[:.]\d{2}\s*uhr)\b.{0,35}?(?:besichtigung|probefahrt|anschauen|viewing|termin))",
         text,
         re.IGNORECASE,
     )
     if m_view_time:
-        params["viewing_requested_time"] = m_view_time.group(1).strip()
+        params["viewing_requested_time"] = (m_view_time.group(1) or m_view_time.group(2) or "").strip()
 
     # §6 Combined Sell + Source detection
     has_sell = bool(re.search(r"\b(verkaufen|verkaufe|inzahlungnahme|in zahlung|mein\s+(?:aktuelles\s+)?(?:auto|fahrzeug|wagen)\s+abgeben|sell my)\b", text, re.IGNORECASE))

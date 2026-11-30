@@ -688,10 +688,10 @@ async def _cmd_today(phone: str, arg: str = "") -> None:
     def _fmt_item(r: Dict) -> str:
         sid = tstore.short_id(r)
         params = r.get("extracted_params") or {}
-        p_str = ", ".join(f"{k}: {v}" for k, v in list(params.items())[:3]) or "—"
+        p_str = ", ".join(f"{k}: {v}" for k, v in list(params.items())[:2])[:55] or "—"
         miss = r.get("missing_fields") or []
-        m_str = ", ".join(miss[:2]) or "Complete"
-        q_str = " ".join((r.get("body_preview") or r.get("subject") or "").split())[:55]
+        m_str = ", ".join(miss[:2])[:50] or "Complete"
+        q_str = " ".join((r.get("body_preview") or r.get("subject") or "").split())[:45]
         return (
             f"• `#{sid}` *{_clean_sender(r)}* [{r.get('category')}]\n"
             f"  🔍 {p_str} | ❓ {m_str}\n"
@@ -700,18 +700,18 @@ async def _cmd_today(phone: str, arg: str = "") -> None:
 
     if qual:
         lines.append("\n*✅ Qualified Inquiries:*")
-        for r in qual[:3]:
+        for r in qual[:2]:
             lines.append(_fmt_item(r))
     if unqual:
         lines.append("\n*⏳ Inquiries Missing Info (Non-Qualified):*")
-        for r in unqual[:3]:
+        for r in unqual[:2]:
             lines.append(_fmt_item(r))
     if b2b_inv:
         lines.append("\n*🤝 B2B & Invoices:*")
-        for r in b2b_inv[:3]:
+        for r in b2b_inv[:2]:
             sid = tstore.short_id(r)
             dl = f" (Due: {r['payment_deadline']})" if r.get("payment_deadline") else ""
-            lines.append(f"• `#{sid}` [{r.get('category')}] {r.get('sender_email')[:28]} — _{(r.get('subject') or '')[:34]}_{dl}")
+            lines.append(f"• `#{sid}` [{r.get('category')}] {r.get('sender_email')[:26]} — _{(r.get('subject') or '')[:30]}_{dl}")
 
     lines.append("\n👉 _Approve/edit: `mail send <id>` | `mail ok <id>` | `mail type <id> seller` | `mail no <id>`_")
     await send_message(phone, "\n".join(lines))
