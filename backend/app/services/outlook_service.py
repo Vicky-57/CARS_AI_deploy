@@ -816,15 +816,42 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
     try:
         with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
             mail.login(imap_user, imap_pass)
-            mail.select("INBOX")
-            _, msg_ids = mail.search(None, "UNSEEN")
-            all_ids = msg_ids[0].split() if msg_ids[0] else []
+            # Open readonly=True so polling NEVER alters human unread/\Seen badges in Strato Webmail
+            mail.select("INBOX", readonly=True)
 
-            logger.info(f"Found {len(all_ids)} unread emails in inbox")
+            # Search recent messages (last 14 days, BOTH read and unread) so emails opened in
+            # Strato Webmail or on mobile before the poller runs are never missed.
+            since_str = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%d-%b-%Y")
+            typ, msg_ids = mail.search(None, f'(SINCE "{since_str}")')
+            if typ != "OK" or not msg_ids or not msg_ids[0]:
+                _, msg_ids = mail.search(None, "ALL")
+            all_ids = msg_ids[0].split() if msg_ids and msg_ids[0] else []
 
-            for msg_id in all_ids[-30:]:  # Process at most 30 per run
+            logger.info(f"Found {len(all_ids)} recent emails in INBOX (since {since_str})")
+
+            from app.services import email_triage_store as tstore
+            from app.services.email_triage_service import triage
+
+            # Fast pre-filter: inspect lightweight headers of the latest 60 messages first
+            candidate_ids = []
+            for msg_id in all_ids[-60:]:
                 try:
-                    _, msg_data = mail.fetch(msg_id, "(RFC822)")
+                    _, hdr_data = mail.fetch(msg_id, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])")
+                    if not hdr_data or not hdr_data[0] or not isinstance(hdr_data[0], tuple):
+                        continue
+                    hdr_msg = email_lib.message_from_bytes(hdr_data[0][1])
+                    mid_check = _decode_header(hdr_msg.get("Message-ID", "")).strip() or f"<no-id-{msg_id.decode()}>"
+                    if tstore.seen_message(mid_check):
+                        continue
+                    candidate_ids.append(msg_id)
+                except Exception:
+                    candidate_ids.append(msg_id)
+
+            logger.info(f"{len(candidate_ids)} new untriaged email(s) to process")
+
+            for msg_id in candidate_ids[-30:]:  # Process at most 30 new emails per run
+                try:
+                    _, msg_data = mail.fetch(msg_id, "(BODY.PEEK[])")
                     raw = msg_data[0][1]
                     msg = email_lib.message_from_bytes(raw)
 
@@ -947,9 +974,10 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
 
                     if t_res["decision"] == "drop":
                         logger.info(f"[TRIAGE FLAGGED L{t_res['layer']} #{sid}] {sender_email} | {subject[:50]} | {t_res['reason']}")
+                        processed.append({"email": sender_email, "stage": "flagged_spam", "triage_id": sid})
                         continue
 
-                    if t_res["decision"] == "invoice":
+                    if t_res["decision"] == "invoice" or cat == "invoice":
                         logger.info(f"[TRIAGE INVOICE #{sid}] {sender_email} | {subject[:50]} | deadline={t_res.get('payment_deadline')}")
                         processed.append({"email": sender_email, "stage": "invoice", "triage_id": sid})
                         continue

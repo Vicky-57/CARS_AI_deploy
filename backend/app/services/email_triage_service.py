@@ -425,7 +425,7 @@ def layer0(mail: Dict) -> Optional[Tuple[str, str, str]]:
         return "lead", "marketplace", f"marketplace relay ({dom}) - reply to Reply-To buyer"
 
     # §7: Invoices, receipts and financial documents -> flagged for manual processing, NOT dropped
-    if INVOICE_RE.search(subject) and not _domain_in(dom, ("sixt.com", "sixt.de")):
+    if INVOICE_RE.search(subject):
         return "review", "invoice", "invoice/financial document detected in subject"
 
     auto_sub = _h(headers, "Auto-Submitted").lower()

@@ -182,13 +182,17 @@ def create_linked_sell_and_source(primary_row: Dict) -> Optional[Dict]:
 
 def list_inquiries(limit: int = 100, days: Optional[int] = None) -> List[Dict]:
     if _use_memory():
-        return list(reversed(_mem_triage))[:limit]
+        rows = list(reversed(_mem_triage))
+        rows.sort(key=lambda r: str(r.get("email_date") or r.get("created_at") or ""), reverse=True)
+        return rows[:limit]
     try:
-        q = _sb().table("email_triage").select("*").order("created_at", desc=True).limit(limit)
+        q = _sb().table("email_triage").select("*").order("created_at", desc=True).limit(max(limit, 150))
         if days:
             since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
             q = q.gte("created_at", since)
-        return q.execute().data or []
+        rows = q.execute().data or []
+        rows.sort(key=lambda r: str(r.get("email_date") or r.get("created_at") or ""), reverse=True)
+        return rows[:limit]
     except Exception as e:
         _warn_once(e)
         return []

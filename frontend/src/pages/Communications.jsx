@@ -25,6 +25,7 @@ const SPAM_PATTERNS = [
 ];
 
 function isSpamMessage(c) {
+  if (c.triage_flagged) return true;
   const email = (c.sender_contact || '').toLowerCase();
   const name = (c.sender_name || '').toLowerCase();
   return SPAM_PATTERNS.some(p => email.includes(p) || name.includes(p));
@@ -122,6 +123,43 @@ export default function Communications() {
           }
         }
       }
+
+      // Merge Phase 1 inbound Strato emails from email_triage so received emails
+      // appear immediately in Communications (both non-spam and under the Spam toggle)
+      for (const row of triageInquiries) {
+        if ((row.message_id || '').endsWith('#sourcing')) continue; // skip §6 synthetic companion duplicate
+        const senderAddr = (row.reply_to || row.sender_email || '').trim();
+        const subj = row.subject || '';
+        const bodyTxt = row.body_preview || '';
+        const key = `in::${senderAddr.toLowerCase()}::${subj.toLowerCase().trim()}::${bodyTxt.slice(0, 25)}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          const cat = (row.category || '').toLowerCase();
+          const flagged = row.decision === 'drop' || EXCLUDED_DRAFT_CATEGORIES.has(cat);
+          const itemId = `triage_in_${row.id}`;
+          uniqueContacts.push({
+            id: itemId,
+            triage_id: row.id,
+            lead_id: row.lead_id || null,
+            channel: 'STRATO_EMAIL',
+            sender_name: row.sender_name || senderAddr || 'Unknown',
+            sender_contact: senderAddr,
+            subject: subj,
+            body: bodyTxt,
+            is_inbound: true,
+            triage_flagged: flagged,
+            category: row.category,
+            intent: row.intent,
+            ai_summary: row.reason || null,
+            timestamp: row.email_date || row.created_at || new Date().toISOString(),
+          });
+          if (row.lead_id || leadEmailSet.has(senderAddr.toLowerCase())) {
+            initialConvertedMap[itemId] = true;
+          }
+        }
+      }
+
+      uniqueContacts.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
 
       const seenDraftKeys = new Set();
       const aiDrafts = [];
