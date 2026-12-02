@@ -97,7 +97,7 @@ export default function LeadModal({ isOpen, onClose, onLeadCreated, initialData 
         result = await api.createLead(payload);
         toast.success(`Lead for ${payload.name} created successfully!`);
       }
-      
+
       // Artificial delay for better UX feeling
       await new Promise(resolve => setTimeout(resolve, 800));
 
