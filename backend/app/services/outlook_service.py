@@ -821,7 +821,7 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
 
             # Search recent messages (last 14 days, BOTH read and unread) so emails opened in
             # Strato Webmail or on mobile before the poller runs are never missed.
-            since_str = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%d-%b-%Y")
+            since_str = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%d-%b-%Y")
             typ, msg_ids = mail.search(None, f'(SINCE "{since_str}")')
             if typ != "OK" or not msg_ids or not msg_ids[0]:
                 _, msg_ids = mail.search(None, "ALL")
@@ -834,7 +834,7 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
 
             # Fast pre-filter: inspect lightweight headers of the latest 60 messages first
             candidate_ids = []
-            for msg_id in all_ids[-60:]:
+            for msg_id in all_ids[-150:]:
                 try:
                     _, hdr_data = mail.fetch(msg_id, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])")
                     if not hdr_data or not hdr_data[0] or not isinstance(hdr_data[0], tuple):
@@ -935,6 +935,7 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
                         "intent": intent,
                         "decision": t_res["decision"],
                         "category": cat,
+                        "tag": t_res.get("tag"),
                         "layer": str(t_res.get("layer")),
                         "score": t_res.get("score"),
                         "confidence": t_res.get("confidence"),

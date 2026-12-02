@@ -186,10 +186,10 @@ def list_inquiries(limit: int = 100, days: Optional[int] = None) -> List[Dict]:
         rows.sort(key=lambda r: str(r.get("email_date") or r.get("created_at") or ""), reverse=True)
         return rows[:limit]
     try:
-        q = _sb().table("email_triage").select("*").order("created_at", desc=True).limit(max(limit, 150))
+        q = _sb().table("email_triage").select("*").order("email_date", desc=True).limit(limit)
         if days:
             since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
-            q = q.gte("created_at", since)
+            q = q.gte("email_date", since)
         rows = q.execute().data or []
         rows.sort(key=lambda r: str(r.get("email_date") or r.get("created_at") or ""), reverse=True)
         return rows[:limit]

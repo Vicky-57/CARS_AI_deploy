@@ -662,7 +662,7 @@ async def _cmd_today(phone: str, arg: str = "") -> None:
     flagged_count = len(rows) - len(visible)
 
     if not visible:
-        await send_message(phone, f"📋 *Inquiries Overview*\nNo non-spam inquiries found ({flagged_count} flagged spam hidden).")
+        await send_message(phone, f"📋 *Inquiries Overview*\nNo customer inquiries found ({flagged_count} other mails: newsletters/system/bank in the portal's Other tab).")
         return
 
     def _is_b2b_or_inv(r: Dict) -> bool:
@@ -675,7 +675,7 @@ async def _cmd_today(phone: str, arg: str = "") -> None:
 
     lines = [
         f"📋 *Phase 1 Inquiries Overview*",
-        f"✅ Qualified: {len(qual)} • ⏳ Needs Info: {len(unqual)} • 🤝 B2B/Invoices: {len(b2b_inv)} • 🚫 Flagged Spam hidden: {flagged_count}",
+        f"✅ Qualified: {len(qual)} • ⏳ Needs Info: {len(unqual)} • 🤝 B2B/Invoices: {len(b2b_inv)} • 📂 Other (newsletter/system/bank): {flagged_count}",
     ]
 
     def _clean_sender(r: Dict) -> str:
@@ -806,7 +806,7 @@ async def _cmd_mail(phone: str, arg: str) -> None:
     d = st.get("decisions", {})
     lines = [
         f"📩 *Email Triage (last 30d)*",
-        f"Scanned: {st.get('total', 0)} • Qualified: {st.get('qualified', 0)} • Drafts: {st.get('pending_drafts', 0)} • Leads: {d.get('lead', 0)} • Review: {d.get('review', 0)} • Flagged: {d.get('drop', 0)}",
+        f"Scanned: {st.get('total', 0)} • Qualified: {st.get('qualified', 0)} • Drafts: {st.get('pending_drafts', 0)} • Leads: {d.get('lead', 0)} • Review: {d.get('review', 0)} • Other: {d.get('drop', 0)}",
     ]
     if not pending:
         lines.append("\nNo emails waiting for review.")

@@ -98,6 +98,7 @@ export default function TodayInquiries() {
   const [activeTab, setActiveTab] = useState('ALL_LEADS'); // ALL_LEADS | QUALIFIED | NEEDS_INFO | B2B | INVOICES | FLAGGED
   const [dateScope, setDateScope] = useState('ALL'); // TODAY | ALL
   const [search, setSearch] = useState('');
+  const [tagFilter, setTagFilter] = useState('ALL');
   const [selected, setSelected] = useState(null);
   const [detailTab, setDetailTab] = useState('SPECS'); // SPECS | MESSAGE
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
@@ -134,11 +135,13 @@ export default function TodayInquiries() {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [rows, remRows, whCfg] = await Promise.all([
-        api.getInquiries(200),
+      const [rawRows, remRows, whCfg] = await Promise.all([
+        api.getInquiries(1000),
         api.getReminders('OPEN').catch(() => []),
         api.getWorkingHours().catch(() => ({ work_days: [0, 1, 2, 3, 4, 5], start_hour: 9, end_hour: 18, state_holidays: 'BY' })),
       ]);
+      const rows = [...rawRows].sort((a, b) =>
+        String(b.email_date || b.created_at || '').localeCompare(String(a.email_date || a.created_at || '')));
       setInquiries(rows);
       setReminders(remRows);
       if (whCfg) setWorkingHours(whCfg);
@@ -236,7 +239,7 @@ export default function TodayInquiries() {
         resolution: 'no',
         resolved_at: new Date().toISOString(),
       });
-      toast.success('Moved to Flagged Spam (retained for audit, hidden from leads).');
+      toast.success('Moved to Other → Suspected Spam (kept for audit, hidden from leads).');
       setInquiries(prev => prev.map(r => (r.id === updated.id ? updated : r)));
       selectRow(updated);
     } catch (err) {
@@ -370,7 +373,14 @@ export default function TodayInquiries() {
     );
   };
 
-  const activeList = (tabSlices[activeTab] || allLeads).filter(matchesSearch);
+  const activeList = (tabSlices[activeTab] || allLeads)
+    .filter(matchesSearch)
+    .filter(r => activeTab !== 'FLAGGED' || tagFilter === 'ALL' || (r.tag || 'Misc') === tagFilter);
+  const otherTagCounts = flaggedList.reduce((acc, r) => {
+    const t = r.tag || 'Misc';
+    acc[t] = (acc[t] || 0) + 1;
+    return acc;
+  }, {});
 
   const selectedVehicle = cleanText((selected?.extracted_params || {}).manufacturer_model || '');
 
@@ -542,7 +552,7 @@ export default function TodayInquiries() {
           { id: 'B2B', label: 'B2B Offers', count: b2bList.length, icon: <Briefcase size={13} /> },
           { id: 'INVOICES', label: 'Invoices', count: invoiceList.length, icon: <FileText size={13} /> },
           { id: 'REMINDERS', label: 'Reminders', count: reminders.length, icon: <Bell size={13} /> },
-          { id: 'FLAGGED', label: 'Spam', count: flaggedList.length, icon: <ShieldAlert size={13} /> },
+          { id: 'FLAGGED', label: 'Other', count: flaggedList.length, icon: <ShieldAlert size={13} /> },
         ].map(t => (
           <button
             key={t.id}
@@ -667,6 +677,21 @@ export default function TodayInquiries() {
                 <span>{activeList.length} {activeList.length === 1 ? 'inquiry' : 'inquiries'} shown</span>
                 <span>{dateScope === 'TODAY' ? 'Today' : 'All time'}</span>
               </div>
+              {activeTab === 'FLAGGED' && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, padding: '8px 2px 2px' }}>
+                  {['ALL', ...Object.keys(otherTagCounts).sort()].map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setTagFilter(t)}
+                      className={`today-pill ${tagFilter === t ? 'today-pill-qualified' : 'today-pill-cat'}`}
+                      style={{ cursor: 'pointer', border: 'none' }}
+                    >
+                      {t === 'ALL' ? `All (${flaggedList.length})` : `${t} (${otherTagCounts[t]})`}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {loading ? (
@@ -733,7 +758,7 @@ export default function TodayInquiries() {
                             </span>
                           ) : (
                             <span className="today-pill today-pill-cat">
-                              {CATEGORY_SHORT_LABELS[r.category] || r.category}
+                              {flagged ? (r.tag || 'Misc') : (CATEGORY_SHORT_LABELS[r.category] || r.category)}
                             </span>
                           )}
 

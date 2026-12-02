@@ -91,9 +91,59 @@ BLOCKED_PREFIXES = (
 )
 
 INVOICE_RE = re.compile(
-    r"\b(rechnung|invoice|quittung|beleg|zahlungsaufforderung|fällig bis|due date|zahlbar bis|rechnungsnummer)\b",
+    r"\b(rechnung|invoice|quittung|beleg|zahlungsbeleg|zahlungserinnerung|zahlungsaufforderung|fällig bis|due date|zahlbar bis|rechnungsnummer)\b",
     re.IGNORECASE,
 )
+
+# ─── Mail tags (UI chips + "Other" bucket sub-filter) ─────────────────────
+TAG_CUSTOMER = "Customer Lead"
+TAG_B2B = "B2B"
+TAG_INVOICE = "Invoice"
+TAG_BANK = "Bank & Finance"
+TAG_MARKETPLACE = "Marketplace Notice"
+TAG_RENTAL = "Rental & Vehicle"
+TAG_NEWSLETTER = "Newsletter"
+TAG_SYSTEM = "System"
+TAG_SPAM = "Suspected Spam"
+TAG_MISC = "Misc"
+ALL_TAGS = [TAG_CUSTOMER, TAG_B2B, TAG_INVOICE, TAG_BANK, TAG_MARKETPLACE, TAG_RENTAL,
+            TAG_NEWSLETTER, TAG_SYSTEM, TAG_SPAM, TAG_MISC]
+
+_BANK_DOMAINS = (
+    "commerzbank", "sparkasse", "postbank", "dkb.de", "volksbank", "ing.de", "deutsche-bank", "santander",
+    "revolut", "paypal", "klarna", "stripe", "mollie", "datev", "lexware", "finanzcheck", "procheck24",
+    "check24", "n26", "wise.com", "sumup", "billomat", "buchhaltung",
+)
+_RENTAL_DOMAINS = ("sixt.", "europcar", "hertz", "avis.", "auto1.", "autohero", "carvertical", "tuev", "dekra", "adac")
+_MARKET_DOMAINS = ("mobile.de", "autoscout24", "kleinanzeigen", "ebay")
+_NEWS_HINT = re.compile(r"(newsletter|angebote|rabatt|gutschein|sale|deal|adventskalender|jetzt sichern|% off|news\.)", re.I)
+
+
+def compute_tag(category: Optional[str], decision: Optional[str], sender_email: Optional[str], subject: Optional[str] = "") -> str:
+    """Single human-readable tag per mail. Customer leads and B2B always win; the rest is split by sender/subject."""
+    cat = (category or "").lower()
+    dec = (decision or "").lower()
+    addr = (sender_email or "").lower()
+    subj = subject or ""
+    if cat in LEAD_CATEGORIES or cat == "sell_and_source":
+        return TAG_CUSTOMER
+    if cat in ("b2b_cooperation", "b2b_offer", "b2b_solicitation") or dec == "b2b":
+        return TAG_B2B
+    if cat == "invoice" or dec == "invoice" or INVOICE_RE.search(subj):
+        return TAG_INVOICE
+    if any(d in addr for d in _BANK_DOMAINS):
+        return TAG_BANK
+    if any(d in addr for d in _MARKET_DOMAINS):
+        return TAG_MARKETPLACE
+    if any(d in addr for d in _RENTAL_DOMAINS):
+        return TAG_RENTAL
+    if cat == "spam":
+        return TAG_SPAM
+    if cat in ("marketing", "b2b_advertising") or _NEWS_HINT.search(f"{addr} {subj}"):
+        return TAG_NEWSLETTER
+    if cat == "automated":
+        return TAG_SYSTEM
+    return TAG_MISC
 
 DEADLINE_RE = re.compile(
     r"(?:fällig(?:keit)?|zahlbar bis|due(?: date)?|bis zum)\s*[:\-]?\s*(\d{1,2}\.\d{1,2}\.\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-zÄÖÜäöü]+\s+\d{4})",
@@ -668,6 +718,7 @@ def _enrich_result(
     return {
         "decision": decision,
         "category": category,
+        "tag": compute_tag(category, decision, mail.get("sender_email"), subject),
         "layer": layer,
         "score": score,
         "confidence": confidence,

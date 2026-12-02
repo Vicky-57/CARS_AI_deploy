@@ -94,6 +94,7 @@ export default function Communications() {
   const [filter, setFilter] = useState('EMAIL');
   const [directionFilter, setDirectionFilter] = useState('INBOUND'); // 'INBOUND' | 'OUTBOUND' | 'DRAFT' | 'ALL'
   const [showSpam, setShowSpam] = useState(false);
+  const [tagFilter, setTagFilter] = useState('ALL');
   const [search, setSearch] = useState('');
   const [pollingEmail, setPollingEmail] = useState(false);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
@@ -104,7 +105,7 @@ export default function Communications() {
       const [supabaseComms, existingLeads, triageInquiries] = await Promise.all([
         api.getCommunications().catch(() => []),
         api.getLeads().catch(() => []),
-        api.getInquiries(200).catch(() => [])
+        api.getInquiries(1000).catch(() => [])
       ]);
 
       const leadEmailSet = new Set(existingLeads.map(l => (l.email || '').toLowerCase()));
@@ -148,6 +149,7 @@ export default function Communications() {
             body: bodyTxt,
             is_inbound: true,
             triage_flagged: flagged,
+            tag: row.tag || 'Misc',
             category: row.category,
             intent: row.intent,
             ai_summary: row.reason || null,
@@ -266,25 +268,24 @@ export default function Communications() {
     }
   };
 
-  const spamCount = contacts.filter(c => isSpamMessage(c)).length;
-  const nonSpamContacts = contacts.filter(c => !isSpamMessage(c));
-  const inboundCount = nonSpamContacts.filter(c => c.is_inbound !== false).length;
-  const outboundCount = nonSpamContacts.filter(c => c.is_inbound === false).length;
+  // Every inbox mail is shown (nothing hidden as "spam"); the tag dropdown narrows the list.
+  const nonSpamContacts = contacts;
+  const inboundCount = contacts.filter(c => c.is_inbound !== false).length;
+  const outboundCount = contacts.filter(c => c.is_inbound === false).length;
   const draftCount = drafts.length;
+  const tagCounts = contacts.reduce((acc, c) => {
+    if (c.tag) acc[c.tag] = (acc[c.tag] || 0) + 1;
+    return acc;
+  }, {});
 
-  const baseList = !showSpam && directionFilter === 'DRAFT' ? drafts : contacts;
+  const baseList = directionFilter === 'DRAFT' ? drafts : contacts;
 
   const filtered = baseList
     .filter(c => {
-      if (c.is_draft) return !showSpam && directionFilter === 'DRAFT';
-      const isSpam = isSpamMessage(c);
-      if (showSpam) {
-        if (!isSpam) return false;
-      } else {
-        if (isSpam) return false;
-        if (directionFilter === 'INBOUND' && c.is_inbound === false) return false;
-        if (directionFilter === 'OUTBOUND' && c.is_inbound !== false) return false;
-      }
+      if (c.is_draft) return directionFilter === 'DRAFT';
+      if (directionFilter === 'INBOUND' && c.is_inbound === false) return false;
+      if (directionFilter === 'OUTBOUND' && c.is_inbound !== false) return false;
+      if (tagFilter !== 'ALL' && c.tag !== tagFilter) return false;
       if (filter === 'ALL') return true;
       if (filter === 'EMAIL') return c.channel === 'EMAIL' || c.channel === 'OUTLOOK_EMAIL' || c.channel === 'STRATO_EMAIL';
       if (filter === 'TELEGRAM') return c.channel === 'TELEGRAM';
@@ -365,7 +366,7 @@ export default function Communications() {
           </div> */}
 
           {/* Direction Filter Tabs: Received vs Sent vs Draft vs All */}
-          {!showSpam && (
+          {directionFilter !== null && (
             <div style={{ display: 'inline-flex', background: 'var(--border)', padding: 2, borderRadius: 'var(--radius-sm)' }}>
               {[
                 { id: 'INBOUND', label: `↓ Received (${inboundCount})` },
@@ -396,12 +397,18 @@ export default function Communications() {
             </div>
           )}
 
-          <button
-            className={`btn btn-sm ${showSpam ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setShowSpam(!showSpam)}
+          <select
+            className="input"
+            value={tagFilter}
+            onChange={e => setTagFilter(e.target.value)}
+            style={{ fontSize: '0.75rem', padding: '5px 8px', minWidth: 150 }}
+            title="Filter by mail tag"
           >
-            {showSpam ? '← Active Inbox' : `Spam (${spamCount})`}
-          </button>
+            <option value="ALL">All tags ({contacts.length})</option>
+            {Object.keys(tagCounts).sort().map(t => (
+              <option key={t} value={t}>{t} ({tagCounts[t]})</option>
+            ))}
+          </select>
 
           <button
             className="btn btn-secondary btn-sm"
@@ -469,6 +476,11 @@ export default function Communications() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 2, flexWrap: 'wrap' }}>
                       <span className="contact-name">{displayName}</span>
                       {directionBadge(c)}
+                      {c.tag && (
+                        <span className="badge" style={{ fontSize: '0.62rem', padding: '1px 6px', background: 'rgba(100,116,139,0.14)', color: '#475569', fontWeight: 600 }}>
+                          {c.tag}
+                        </span>
+                      )}
                       {channelBadge(c.channel)}
                     </div>
                     <div className="contact-preview">{preview}</div>

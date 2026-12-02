@@ -194,7 +194,7 @@ async def approve_phase1_inquiry(triage_id: str, req: InquiryApproveRequest):
 @router.patch("/inquiries/{triage_id}")
 async def update_phase1_inquiry(triage_id: str, req: InquiryUpdateRequest):
     from app.services import email_triage_store as tstore
-    from app.services.email_triage_service import build_draft_reply, compute_missing_fields
+    from app.services.email_triage_service import build_draft_reply, compute_missing_fields, compute_tag
 
     row = tstore.find_inquiry(triage_id) or tstore.get_inquiry(triage_id)
     if not row:
@@ -210,6 +210,13 @@ async def update_phase1_inquiry(triage_id: str, req: InquiryUpdateRequest):
         fields["missing_fields"] = missing
         fields["draft_subject"] = d_subj
         fields["draft_reply"] = d_body
+    if "category" in fields or "decision" in fields:
+        fields["tag"] = compute_tag(
+            fields.get("category") or row.get("category"),
+            fields.get("decision") or row.get("decision"),
+            row.get("sender_email"),
+            row.get("subject"),
+        )
 
     if fields.get("resolution") in ("ok", "no"):
         fields["resolved_at"] = datetime.now(timezone.utc).isoformat()
