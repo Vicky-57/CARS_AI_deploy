@@ -93,6 +93,7 @@ export default function Communications() {
   const [convertedMap, setConvertedMap] = useState({});
   const [filter, setFilter] = useState('EMAIL');
   const [directionFilter, setDirectionFilter] = useState('INBOUND'); // 'INBOUND' | 'OUTBOUND' | 'DRAFT' | 'ALL'
+  const [draftSourceFilter, setDraftSourceFilter] = useState('ALL'); // 'ALL' | 'AI' | 'STRATO'
   const [showSpam, setShowSpam] = useState(false);
   const [tagFilter, setTagFilter] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -102,10 +103,11 @@ export default function Communications() {
   const loadCommunications = async () => {
     setLoading(true);
     try {
-      const [supabaseComms, existingLeads, triageInquiries] = await Promise.all([
+      const [supabaseComms, existingLeads, triageInquiries, stratoDrafts] = await Promise.all([
         api.getCommunications().catch(() => []),
         api.getLeads().catch(() => []),
-        api.getInquiries(1000).catch(() => [])
+        api.getInquiries(1000).catch(() => []),
+        api.getStratoDrafts().catch(() => []),
       ]);
 
       const leadEmailSet = new Set(existingLeads.map(l => (l.email || '').toLowerCase()));
@@ -185,6 +187,7 @@ export default function Communications() {
           body: row.draft_reply,
           is_inbound: false,
           is_draft: true,
+          draft_source: 'AI',
           draft_status: row.draft_status || 'pending',
           category: row.category,
           intent: row.intent,
@@ -193,9 +196,21 @@ export default function Communications() {
         });
       }
 
+      const normalizedStratoDrafts = (stratoDrafts || []).map(sd => ({
+        ...sd,
+        is_inbound: false,
+        is_draft: true,
+        draft_source: 'STRATO',
+        channel: 'STRATO_EMAIL',
+      }));
+
+      const allDrafts = [...aiDrafts, ...normalizedStratoDrafts].sort(
+        (a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)
+      );
+
       setConvertedMap(initialConvertedMap);
       setContacts(uniqueContacts);
-      setDrafts(aiDrafts);
+      setDrafts(allDrafts);
     } catch (err) {
       console.error('Error loading communications:', err);
       setContacts([]);
@@ -272,6 +287,8 @@ export default function Communications() {
   const nonSpamContacts = contacts;
   const inboundCount = contacts.filter(c => c.is_inbound !== false).length;
   const outboundCount = contacts.filter(c => c.is_inbound === false).length;
+  const aiDraftCount = drafts.filter(d => d.draft_source !== 'STRATO').length;
+  const stratoDraftCount = drafts.filter(d => d.draft_source === 'STRATO').length;
   const draftCount = drafts.length;
   const tagCounts = contacts.reduce((acc, c) => {
     if (c.tag) acc[c.tag] = (acc[c.tag] || 0) + 1;
@@ -282,7 +299,12 @@ export default function Communications() {
 
   const filtered = baseList
     .filter(c => {
-      if (c.is_draft) return directionFilter === 'DRAFT';
+      if (c.is_draft) {
+        if (directionFilter !== 'DRAFT') return false;
+        if (draftSourceFilter === 'AI') return c.draft_source !== 'STRATO';
+        if (draftSourceFilter === 'STRATO') return c.draft_source === 'STRATO';
+        return true;
+      }
       if (directionFilter === 'INBOUND' && c.is_inbound === false) return false;
       if (directionFilter === 'OUTBOUND' && c.is_inbound !== false) return false;
       if (tagFilter !== 'ALL' && c.tag !== tagFilter) return false;
@@ -308,18 +330,19 @@ export default function Communications() {
 
   const directionBadge = (c) => {
     if (c.is_draft) {
+      const isStrato = c.draft_source === 'STRATO';
       return (
         <span
           className="badge"
           style={{
             fontSize: '0.62rem',
             padding: '1px 6px',
-            background: 'rgba(217, 144, 0, 0.14)',
-            color: '#b45309',
+            background: isStrato ? 'rgba(99, 102, 241, 0.14)' : 'rgba(217, 144, 0, 0.14)',
+            color: isStrato ? '#4f46e5' : '#b45309',
             fontWeight: 600,
           }}
         >
-          AI Draft
+          {isStrato ? 'Strato Draft' : 'AI Draft'}
         </span>
       );
     }
@@ -433,6 +456,33 @@ export default function Communications() {
               <Search size={13} />
               <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search messages & contacts…" />
             </div>
+            {directionFilter === 'DRAFT' && (
+              <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                {[
+                  { id: 'ALL', label: `All Drafts (${draftCount})` },
+                  { id: 'AI', label: `AI Drafts (${aiDraftCount})` },
+                  { id: 'STRATO', label: `Strato Drafts (${stratoDraftCount})` },
+                ].map(opt => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setDraftSourceFilter(opt.id)}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 999,
+                      border: '1px solid var(--border)',
+                      fontSize: '0.7rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      background: draftSourceFilter === opt.id ? 'var(--primary)' : 'var(--bg-subtle, transparent)',
+                      color: draftSourceFilter === opt.id ? '#fff' : 'var(--text-muted)',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {loading ? (

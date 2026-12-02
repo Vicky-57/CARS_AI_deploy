@@ -12,9 +12,11 @@ from pydantic import BaseModel
 from app.services.outlook_service import (
     approve_inquiry_and_send,
     check_calendar_conflict,
+    fetch_strato_drafts,
     get_outlook_events,
     get_todays_schedule,
     poll_outlook_inbound_emails,
+    sync_strato_sent_emails,
 )
 
 router = APIRouter(prefix="/outlook", tags=["Outlook Calendar & Email"])
@@ -125,6 +127,20 @@ async def trigger_email_poll():
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/strato-drafts")
+async def list_strato_drafts(refresh: bool = False):
+    """Fetch live drafts directly from Strato IMAP 'Drafts' folder (read-only)."""
+    drafts = fetch_strato_drafts(force_refresh=refresh)
+    return {"drafts": drafts, "count": len(drafts)}
+
+
+@router.post("/sync-sent")
+async def trigger_sync_sent(limit: int = 60):
+    """Sync Strato IMAP 'Sent Items' into communications table (read-only)."""
+    added = sync_strato_sent_emails(limit=limit)
+    return {"success": True, "synced_sent": added}
 
 
 @router.get("/status")

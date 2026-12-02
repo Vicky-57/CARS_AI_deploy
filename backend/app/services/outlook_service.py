@@ -1220,7 +1220,176 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
     except Exception as e:
         logger.error(f"IMAP poll error: {e}")
 
+    # Also sync recent Sent Items from Strato into communications (read-only)
+    try:
+        sent_added = sync_strato_sent_emails(limit=40)
+        if sent_added:
+            logger.info(f"Synced {sent_added} Strato Sent email(s) into communications")
+    except Exception as se:
+        logger.warning(f"Strato Sent sync warning: {se}")
+
     logger.info(f"Email poll complete [{mode}]: {len(processed)} email(s) processed")
     return processed
+
+
+_STRATO_DRAFTS_CACHE: Dict = {"ts": 0.0, "drafts": []}
+
+
+def sync_strato_sent_emails(limit: int = 60) -> int:
+    """
+    Read-only sync of Strato IMAP 'Sent Items' into the Supabase `communications` table
+    (is_inbound=False) so emails sent directly from Strato Webmail / Outlook appear in
+    Communications -> Sent. Deduplicates cleanly without modifying Strato flags.
+    """
+    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993))
+    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_pass = getattr(settings, "IMAP_PASSWORD", "")
+    if not imap_pass:
+        return 0
+
+    sb = get_supabase()
+    existing_rows = (
+        sb.table("communications")
+        .select("sender_contact,subject,timestamp")
+        .eq("channel", "STRATO_EMAIL")
+        .eq("is_inbound", False)
+        .limit(1000)
+        .execute()
+        .data or []
+    )
+    existing_keys = {
+        f"{(r.get('sender_contact') or '').lower().strip()}::{(r.get('subject') or '').lower().strip()}::{str(r.get('timestamp') or '')[:16]}"
+        for r in existing_rows
+    }
+
+    added = 0
+    with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
+        mail.login(imap_user, imap_pass)
+        st, _ = mail.select('"Sent Items"', readonly=True)
+        if st != "OK":
+            st, _ = mail.select("Sent", readonly=True)
+        if st != "OK":
+            return 0
+        _, msg_ids = mail.search(None, "ALL")
+        id_list = msg_ids[0].split() if msg_ids and msg_ids[0] else []
+
+        for mid in reversed(id_list[-limit:]):
+            try:
+                _, hdata = mail.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT DATE)])")
+                if not hdata or not isinstance(hdata[0], tuple):
+                    continue
+                hmsg = email_lib.message_from_bytes(hdata[0][1])
+                email_date = _parse_email_date(hmsg) or datetime.now(timezone.utc)
+                to_raw = _decode_header(hmsg.get("To", ""))
+                to_email = to_raw.split("<")[-1].replace(">", "").strip() if "<" in to_raw else to_raw.strip()
+                to_name = to_raw.split("<")[0].strip().strip('"') if "<" in to_raw else to_email
+                subject = _decode_header(hmsg.get("Subject", "")) or "(No Subject)"
+                ts_iso = email_date.isoformat()
+                dedupe_k = f"{to_email.lower().strip()}::{subject.lower().strip()}::{ts_iso[:16]}"
+                if dedupe_k in existing_keys:
+                    continue
+                existing_keys.add(dedupe_k)
+
+                # Fetch first 24 KB of text/body only (avoids downloading multi-MB PDF/image attachments)
+                _, d = mail.fetch(mid, "(BODY.PEEK[1]<0.24000>)")
+                raw_part = d[0][1] if (d and isinstance(d[0], tuple) and isinstance(d[0][1], (bytes, bytearray))) else b""
+                if not raw_part:
+                    _, d = mail.fetch(mid, "(BODY.PEEK[TEXT]<0.24000>)")
+                    raw_part = d[0][1] if (d and isinstance(d[0], tuple) and isinstance(d[0][1], (bytes, bytearray))) else b""
+                body_txt = raw_part.decode("utf-8", errors="ignore")
+                if "<html" in body_txt.lower() or "<div" in body_txt.lower() or "<p>" in body_txt.lower():
+                    body_txt = _strip_html(body_txt)
+                body_txt = _clean_unicode_artifacts(body_txt).strip()
+
+                sb.table("communications").insert({
+                    "channel": "STRATO_EMAIL",
+                    "sender_name": to_name or to_email or "Recipient",
+                    "sender_contact": to_email or "No recipients",
+                    "subject": subject,
+                    "body": body_txt[:6000] if body_txt else "(See attachment in Strato Webmail)",
+                    "is_inbound": False,
+                    "ai_summary": "Sent via Strato",
+                    "timestamp": ts_iso,
+                }).execute()
+                added += 1
+            except Exception as e:
+                logger.warning(f"Sent item skip: {e}")
+    return added
+
+
+def fetch_strato_drafts(force_refresh: bool = False) -> List[Dict]:
+    """
+    Read-only fetch of Strato IMAP 'Drafts' folder (cached 45s in memory for instant tab switches).
+    """
+    import time
+    now = time.time()
+    if not force_refresh and _STRATO_DRAFTS_CACHE["drafts"] and (now - _STRATO_DRAFTS_CACHE["ts"]) < 45:
+        return list(_STRATO_DRAFTS_CACHE["drafts"])
+
+    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993))
+    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_pass = getattr(settings, "IMAP_PASSWORD", "")
+    if not imap_pass:
+        return []
+
+    drafts: List[Dict] = []
+    try:
+        with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
+            mail.login(imap_user, imap_pass)
+            st, _ = mail.select("Drafts", readonly=True)
+            if st != "OK":
+                return []
+            _, msg_ids = mail.search(None, "ALL")
+            id_list = msg_ids[0].split() if msg_ids and msg_ids[0] else []
+
+            for mid in reversed(id_list[-50:]):
+                try:
+                    _, hdata = mail.fetch(mid, "(BODY.PEEK[HEADER.FIELDS (TO SUBJECT DATE MESSAGE-ID)])")
+                    if not hdata or not isinstance(hdata[0], tuple):
+                        continue
+                    hmsg = email_lib.message_from_bytes(hdata[0][1])
+                    email_date = _parse_email_date(hmsg) or datetime.now(timezone.utc)
+                    to_raw = _decode_header(hmsg.get("To", "")).strip()
+                    to_email = to_raw.split("<")[-1].replace(">", "").strip() if "<" in to_raw else to_raw
+                    to_name = to_raw.split("<")[0].strip().strip('"') if "<" in to_raw else to_email
+                    subject = _decode_header(hmsg.get("Subject", "")).strip() or "No subject"
+                    msg_id_hdr = _decode_header(hmsg.get("Message-ID", "")).strip() or mid.decode()
+
+                    _, d = mail.fetch(mid, "(BODY.PEEK[1]<0.24000>)")
+                    raw_part = d[0][1] if (d and isinstance(d[0], tuple) and isinstance(d[0][1], (bytes, bytearray))) else b""
+                    if not raw_part:
+                        _, d = mail.fetch(mid, "(BODY.PEEK[TEXT]<0.24000>)")
+                        raw_part = d[0][1] if (d and isinstance(d[0], tuple) and isinstance(d[0][1], (bytes, bytearray))) else b""
+                    body = raw_part.decode("utf-8", errors="ignore")
+                    if "<html" in body.lower() or "<div" in body.lower() or "<p>" in body.lower():
+                        body = _strip_html(body)
+                    body = _clean_unicode_artifacts(body).strip()
+                    drafts.append({
+                        "id": f"strato_draft_{mid.decode()}",
+                        "message_id": msg_id_hdr,
+                        "channel": "STRATO_EMAIL",
+                        "sender_name": to_name or to_email or "No recipients",
+                        "sender_contact": to_email or "No recipients",
+                        "subject": subject,
+                        "body": body[:6000] if body else "(Empty draft)",
+                        "is_inbound": False,
+                        "is_draft": True,
+                        "draft_source": "STRATO",
+                        "draft_status": "strato_draft",
+                        "ai_summary": "Saved in Strato Webmail Drafts",
+                        "timestamp": email_date.isoformat(),
+                    })
+                except Exception as e:
+                    logger.warning(f"Strato draft skip: {e}")
+    except Exception as e:
+        logger.warning(f"Fetch Strato drafts error: {e}")
+        return list(_STRATO_DRAFTS_CACHE["drafts"])
+
+    drafts.sort(key=lambda x: str(x.get("timestamp") or ""), reverse=True)
+    _STRATO_DRAFTS_CACHE["ts"] = now
+    _STRATO_DRAFTS_CACHE["drafts"] = drafts
+    return drafts
 
 

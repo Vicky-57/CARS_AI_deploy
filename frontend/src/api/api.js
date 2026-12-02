@@ -230,12 +230,14 @@ export const api = {
 
   // ── COMMUNICATIONS, PHASE 1 INQUIRIES & B2B ─────────────────────────────────
   triggerEmailPoll: () => aiPost('/api/v1/outlook/poll-emails', {}),
+  getStratoDrafts: (refresh = false) =>
+    aiGet(`/api/v1/outlook/strato-drafts${refresh ? '?refresh=true' : ''}`).then(d => d.drafts || []).catch(() => []),
   toggleEmailAutoReply: (enabled) => aiPost('/api/v1/outlook/auto-reply-setting', { enabled }),
   getInquiries: async (limit = 200) => {
     const { data, error } = await supabase
       .from('email_triage')
       .select('*')
-      .order('created_at', { ascending: false })
+      .order('email_date', { ascending: false })
       .limit(limit);
     if (error) throw error;
     return data || [];
