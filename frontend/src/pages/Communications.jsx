@@ -103,11 +103,11 @@ export default function Communications() {
   const loadCommunications = async () => {
     setLoading(true);
     try {
-      const [supabaseComms, existingLeads, triageInquiries, stratoDrafts] = await Promise.all([
+      // Load fast Supabase data first so the page renders in <300ms even if Render is waking up
+      const [supabaseComms, existingLeads, triageInquiries] = await Promise.all([
         api.getCommunications().catch(() => []),
         api.getLeads().catch(() => []),
         api.getInquiries(1000).catch(() => []),
-        api.getStratoDrafts().catch(() => []),
       ]);
 
       const leadEmailSet = new Set(existingLeads.map(l => (l.email || '').toLowerCase()));
@@ -196,21 +196,31 @@ export default function Communications() {
         });
       }
 
-      const normalizedStratoDrafts = (stratoDrafts || []).map(sd => ({
-        ...sd,
-        is_inbound: false,
-        is_draft: true,
-        draft_source: 'STRATO',
-        channel: 'STRATO_EMAIL',
-      }));
-
-      const allDrafts = [...aiDrafts, ...normalizedStratoDrafts].sort(
+      const sortedAiDrafts = [...aiDrafts].sort(
         (a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)
       );
 
       setConvertedMap(initialConvertedMap);
       setContacts(uniqueContacts);
-      setDrafts(allDrafts);
+      setDrafts(sortedAiDrafts);
+
+      // Load live Strato Drafts asynchronously in background (never blocks initial render)
+      api.getStratoDrafts().then(stratoDrafts => {
+        if (!stratoDrafts || !stratoDrafts.length) return;
+        const normalizedStratoDrafts = stratoDrafts.map(sd => ({
+          ...sd,
+          is_inbound: false,
+          is_draft: true,
+          draft_source: 'STRATO',
+          channel: 'STRATO_EMAIL',
+        }));
+        setDrafts(prev => {
+          const onlyAi = prev.filter(d => d.draft_source !== 'STRATO');
+          return [...onlyAi, ...normalizedStratoDrafts].sort(
+            (a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)
+          );
+        });
+      }).catch(() => {});
     } catch (err) {
       console.error('Error loading communications:', err);
       setContacts([]);
