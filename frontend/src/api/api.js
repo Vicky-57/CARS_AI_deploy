@@ -34,6 +34,12 @@ async function aiPost(path, body) {
   return res.json();
 }
 
+async function aiGet(path) {
+  const res = await fetch(`${AI_URL}${path}`);
+  if (!res.ok) throw new Error(`AI service error: ${res.status}`);
+  return res.json();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // EXPORTED API
 // ─────────────────────────────────────────────────────────────────────────────
