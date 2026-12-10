@@ -15,6 +15,7 @@ from app.services.outlook_service import (
     fetch_strato_drafts,
     get_outlook_events,
     get_todays_schedule,
+    move_sender_emails_to_strato_spam,
     poll_outlook_inbound_emails,
     sync_strato_sent_emails,
 )
@@ -79,6 +80,13 @@ class B2BDealUpdateRequest(BaseModel):
 
 class AutoReplySettingRequest(BaseModel):
     enabled: bool
+
+
+class BlockSenderRequest(BaseModel):
+    pattern: str
+    sync_to_strato: bool = True
+    apply_existing: bool = True
+    notes: Optional[str] = None
 
 
 @router.get("/schedule")
@@ -167,6 +175,44 @@ async def toggle_email_auto_reply(req: AutoReplySettingRequest):
     from config import settings
     settings.EMAIL_AUTO_REPLY = bool(req.enabled)
     return {"email_auto_reply": settings.EMAIL_AUTO_REPLY}
+
+
+@router.get("/blocked-senders")
+async def get_blocked_senders():
+    """List all owner-blocked spam email addresses and domains."""
+    from app.services import email_triage_store as tstore
+    return {"rules": tstore.list_rules(rule="deny")}
+
+
+@router.post("/blocked-senders")
+async def add_blocked_sender(req: BlockSenderRequest):
+    """
+    Block an email address or domain:
+      1. Saves rule='deny' in sender_rules (auto-blocks all future emails at Layer 0).
+      2. Retroactively marks existing email_triage rows as Suspected Spam.
+      3. If sync_to_strato=True, moves matching emails in Strato INBOX -> Strato Spam folder.
+    """
+    from app.services import email_triage_store as tstore
+    pat = (req.pattern or "").lower().strip().lstrip("@")
+    if not pat or "." not in pat:
+        raise HTTPException(status_code=400, detail="Please enter a valid email address or domain (e.g. promo@site.de or site.de).")
+    saved = tstore.set_rule(pat, "deny", sync_to_strato=req.sync_to_strato, notes=req.notes)
+    crm_updated = tstore.bulk_mark_sender_spam(pat) if req.apply_existing else 0
+    strato_moved = move_sender_emails_to_strato_spam(pat) if (req.sync_to_strato and req.apply_existing) else 0
+    return {
+        "success": True,
+        "rule": saved,
+        "crm_updated": crm_updated,
+        "strato_moved": strato_moved,
+    }
+
+
+@router.delete("/blocked-senders/{pattern:path}")
+async def remove_blocked_sender(pattern: str):
+    """Unblock a previously blocked email address or domain."""
+    from app.services import email_triage_store as tstore
+    ok = tstore.delete_rule(pattern)
+    return {"deleted": ok, "pattern": pattern}
 
 
 @router.get("/triage-stats")

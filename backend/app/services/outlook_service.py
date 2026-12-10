@@ -910,7 +910,8 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
 
                     # ── 5. Layered triage (Layer 0 -> Layer 1 -> Layer 2 Haiku) ─
                     hdr_dict = {k: _decode_header(v) for k, v in msg.items()}
-                    rule = tstore.get_rule(sender_email) or tstore.get_rule(reply_to_email)
+                    rule_rec = tstore.get_rule_record(sender_email) or tstore.get_rule_record(reply_to_email)
+                    rule = rule_rec.get("rule") if rule_rec else None
                     t_res = await triage({
                         "sender_email": sender_email,
                         "sender_name": sender_name,
@@ -920,6 +921,14 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
                         "in_thread": bool(thread_lead and current_stage),
                         "own_address": imap_user,
                     }, use_ai=True, sender_rule=rule)
+
+                    # If this sender is on the owner's blocklist with sync_to_strato=True,
+                    # also move this email from Strato INBOX -> Strato Spam folder automatically.
+                    if rule == "deny" and rule_rec and rule_rec.get("sync_to_strato", True):
+                        try:
+                            move_message_id_to_strato_spam(message_id)
+                        except Exception as mv_err:
+                            logger.warning(f"Auto-move blocked mail to Strato Spam skipped: {mv_err}")
 
                     cat = t_res.get("category") or "unknown"
                     intent = "SELL" if cat in ("seller", "lead_sell") else ("BUY" if cat in ("sourcing", "sell_and_source", "advertised_buyer", "lead_buy", "marketplace", "lead_other") else (_detect_intent_keywords(subject, body) or "BUY"))
@@ -1391,5 +1400,77 @@ def fetch_strato_drafts(force_refresh: bool = False) -> List[Dict]:
     _STRATO_DRAFTS_CACHE["ts"] = now
     _STRATO_DRAFTS_CACHE["drafts"] = drafts
     return drafts
+
+
+def _imap_move_uids_to_spam(mail: imaplib.IMAP4_SSL, uids: List[bytes]) -> int:
+    """Move given IMAP UIDs from currently selected INBOX into Strato 'Spam' folder (never Trash)."""
+    if not uids:
+        return 0
+    uid_csv = b",".join(uids).decode("ascii", errors="ignore")
+    try:
+        typ, _ = mail.uid("MOVE", uid_csv, "Spam")
+        if typ == "OK":
+            return len(uids)
+    except Exception:
+        pass
+    # Safe RFC fallback: COPY to Spam, flag \Deleted, EXPUNGE
+    typ, _ = mail.uid("COPY", uid_csv, "Spam")
+    if typ == "OK":
+        mail.uid("STORE", uid_csv, "+FLAGS.SILENT", r"(\Deleted)")
+        mail.expunge()
+        return len(uids)
+    return 0
+
+
+def move_message_id_to_strato_spam(message_id: str) -> int:
+    """Move a single message (matched by RFC Message-ID header) from Strato INBOX to Spam."""
+    if not message_id:
+        return 0
+    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993))
+    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_pass = getattr(settings, "IMAP_PASSWORD", "")
+    if not imap_pass:
+        return 0
+    try:
+        with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
+            mail.login(imap_user, imap_pass)
+            mail.select("INBOX")
+            clean_mid = message_id.replace('"', "").strip()
+            typ, data = mail.uid("SEARCH", None, "HEADER", "Message-ID", f'"{clean_mid}"')
+            uids = data[0].split() if (typ == "OK" and data and data[0]) else []
+            return _imap_move_uids_to_spam(mail, uids)
+    except Exception as e:
+        logger.warning(f"move_message_id_to_strato_spam failed: {e}")
+        return 0
+
+
+def move_sender_emails_to_strato_spam(pattern: str, max_move: int = 100) -> int:
+    """
+    Move all Strato INBOX emails from an exact blocked email address or domain into Strato's 'Spam' folder.
+    Uses IMAP UID SEARCH FROM + UID MOVE (atomic, never permanently deletes).
+    """
+    pat = (pattern or "").lower().strip().lstrip("@")
+    if not pat:
+        return 0
+    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993))
+    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_pass = getattr(settings, "IMAP_PASSWORD", "")
+    if not imap_pass:
+        return 0
+    try:
+        with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
+            mail.login(imap_user, imap_pass)
+            mail.select("INBOX")
+            search_val = pat if "@" in pat else f"@{pat}"
+            typ, data = mail.uid("SEARCH", None, "FROM", f'"{search_val}"')
+            uids = data[0].split() if (typ == "OK" and data and data[0]) else []
+            if not uids:
+                return 0
+            return _imap_move_uids_to_spam(mail, uids[-max_move:])
+    except Exception as e:
+        logger.warning(f"move_sender_emails_to_strato_spam({pat}) failed: {e}")
+        return 0
 
 

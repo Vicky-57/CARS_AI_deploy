@@ -151,6 +151,33 @@ def test_combined_sell_and_source_linking_and_advertised_offer():
     assert companion["category"] == "sourcing"
 
 
+def test_sender_blocker_and_bulk_retro_spam():
+    from app.services import email_triage_store as tstore, whatsapp_store as ws
+    ws.MEMORY = True
+    tstore.reset_memory()
+
+    # Log 2 historical emails from spammy domain
+    tstore.log_decision({"message_id": "<sp1>", "sender_email": "promo@annoying.de", "subject": "Deals", "decision": "review", "category": "other"})
+    tstore.log_decision({"message_id": "<sp2>", "sender_email": "sales@annoying.de", "subject": "More deals", "decision": "review", "category": "other"})
+
+    # Owner blocks the domain -> retro-marks both as Suspected Spam
+    saved = tstore.set_rule("annoying.de", "deny", sync_to_strato=True)
+    assert saved["pattern"] == "annoying.de" and saved["sync_to_strato"] is True
+    updated = tstore.bulk_mark_sender_spam("annoying.de")
+    assert updated == 2
+    assert all(r["tag"] == "Suspected Spam" and r["decision"] == "drop" for r in tstore.list_inquiries(10))
+
+    # 2nd time email arrives -> Layer 0 immediately blocks with 0 AI calls
+    rec = tstore.get_rule_record("new@annoying.de")
+    assert rec and rec["rule"] == "deny" and rec["sync_to_strato"] is True
+    res = run(mail("new@annoying.de", "BMW kaufen", "Hallo ich möchte einen BMW kaufen"), sender_rule=rec["rule"])
+    assert res["decision"] == "drop" and res["category"] == "spam" and res["tag"] == "Suspected Spam"
+
+    # Unblock works cleanly
+    assert tstore.delete_rule("annoying.de") is True
+    assert tstore.get_rule("new@annoying.de") is None
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     for name, fn in tests:

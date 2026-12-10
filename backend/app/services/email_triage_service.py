@@ -120,25 +120,26 @@ _NEWS_HINT = re.compile(r"(newsletter|angebote|rabatt|gutschein|sale|deal|advent
 
 
 def compute_tag(category: Optional[str], decision: Optional[str], sender_email: Optional[str], subject: Optional[str] = "") -> str:
-    """Single human-readable tag per mail. Customer leads and B2B always win; the rest is split by sender/subject."""
+    """Single human-readable tag per mail. Explicit spam, customer leads and B2B win; rest split by domain/subject."""
     cat = (category or "").lower()
     dec = (decision or "").lower()
-    addr = (sender_email or "").lower()
+    addr = (sender_email or "").lower().strip()
+    dom = addr.split("@")[-1] if "@" in addr else addr
     subj = subject or ""
+    if cat == "spam":
+        return TAG_SPAM
     if cat in LEAD_CATEGORIES or cat == "sell_and_source":
         return TAG_CUSTOMER
     if cat in ("b2b_cooperation", "b2b_offer", "b2b_solicitation") or dec == "b2b":
         return TAG_B2B
     if cat == "invoice" or dec == "invoice" or INVOICE_RE.search(subj):
         return TAG_INVOICE
-    if any(d in addr for d in _BANK_DOMAINS):
+    if any(dom == d or dom.endswith("." + d) or (d in dom and "." not in d) for d in _BANK_DOMAINS):
         return TAG_BANK
-    if any(d in addr for d in _MARKET_DOMAINS):
+    if any(d in dom for d in _MARKET_DOMAINS):
         return TAG_MARKETPLACE
-    if any(d in addr for d in _RENTAL_DOMAINS):
+    if any(d in dom for d in _RENTAL_DOMAINS):
         return TAG_RENTAL
-    if cat == "spam":
-        return TAG_SPAM
     if cat in ("marketing", "b2b_advertising") or _NEWS_HINT.search(f"{addr} {subj}"):
         return TAG_NEWSLETTER
     if cat == "automated":

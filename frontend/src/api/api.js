@@ -40,6 +40,12 @@ async function aiGet(path) {
   return res.json();
 }
 
+async function aiDelete(path) {
+  const res = await fetch(`${AI_URL}${path}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`AI service error: ${res.status}`);
+  return res.json();
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // EXPORTED API
 // ─────────────────────────────────────────────────────────────────────────────
@@ -238,6 +244,10 @@ export const api = {
   triggerEmailPoll: () => aiPost('/api/v1/outlook/poll-emails', {}),
   getStratoDrafts: (refresh = false) =>
     aiGet(`/api/v1/outlook/strato-drafts${refresh ? '?refresh=true' : ''}`).then(d => d.drafts || []).catch(() => []),
+  getBlockedSenders: () =>
+    aiGet('/api/v1/outlook/blocked-senders').then(d => d.rules || []).catch(() => []),
+  blockSender: (payload) => aiPost('/api/v1/outlook/blocked-senders', payload),
+  unblockSender: (pattern) => aiDelete(`/api/v1/outlook/blocked-senders/${encodeURIComponent(pattern)}`),
   toggleEmailAutoReply: (enabled) => aiPost('/api/v1/outlook/auto-reply-setting', { enabled }),
   getInquiries: async (limit = 200) => {
     const { data, error } = await supabase

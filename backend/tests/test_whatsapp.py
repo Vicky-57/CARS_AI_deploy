@@ -76,47 +76,73 @@ def test_language_and_intent_detection():
     assert flow.detect_language("Hello, I want to buy a car") == "en"
     assert flow.detect_intent("Ich suche einen Audi A6") == "BUY"
     assert flow.detect_intent("Ich möchte mein Auto verkaufen") == "SELL"
+    assert flow.detect_intent("Ich möchte meinen Audi verkaufen und einen BMW suchen") == "SELL_AND_SOURCE"
+    assert flow.detect_intent("Ist der BMW M4 noch verfügbar? Besichtigung morgen?") == "ADVERTISED_BUYER"
     assert flow.detect_intent("Hallo") is None
 
 
 def test_scoring_table():
-    def buy(**a):
-        return {"intent": "BUY", "answers": a}
-
-    assert flow.score(buy(buy_urgency="urgent")) == "HOT"
-    assert flow.score(buy(buy_urgency="soon", buy_timeline="month", buy_budget="b50")) == "HOT"
-    assert flow.score(buy(buy_urgency="soon", buy_timeline="quarter", buy_budget="b50")) == "WARM"
-    assert flow.score(buy(buy_urgency="soon", buy_timeline="week", buy_budget="bnone")) == "WARM"
-    assert flow.score(buy(buy_urgency="looking")) == "COLD"
-    assert flow.score({"intent": "SELL", "answers": {"sell_urgency": "quick"}}) == "HOT"
-    assert flow.score({"intent": "SELL", "answers": {"sell_urgency": "valuation"}}) == "COLD"
+    assert flow.score({"intent": "BUY", "answers": {"buy_timeframe": "week"}}) == "HOT"
+    assert flow.score({"intent": "BUY", "answers": {"buy_timeframe": "month"}}) == "WARM"
+    assert flow.score({"intent": "BUY", "answers": {"buy_timeframe": "looking"}}) == "COLD"
+    assert flow.score({"intent": "SELL", "answers": {"sell_timeframe": "quick"}}) == "HOT"
+    assert flow.score({"intent": "SELL", "answers": {"sell_timeframe": "valuation"}}) == "COLD"
+    assert flow.score({"intent": "ADVERTISED_BUYER", "answers": {}}) == "HOT"
+    assert flow.score({"intent": "SELL_AND_SOURCE", "answers": {}}) == "HOT"
     assert flow.score({"intent": "OTHER", "answers": {}}) == "COLD"
 
 
 def test_buy_flow_hot_via_numbers():
+    # §5 Sourcing: Vehicle/Use -> Timeframe -> Location -> Callback (NO mandatory Budget!)
     s = flow.new_state("Hallo, ich suche einen BMW")
-    assert s["step"] == flow.STEP_BUY_URGENCY
-    s, p = flow.handle_input(s, text="2")   # buy soon
-    assert s["step"] == flow.STEP_BUY_TIMELINE
-    s, p = flow.handle_input(s, reply_id="week")
-    s, p = flow.handle_input(s, reply_id="b50")
+    assert s["step"] == flow.STEP_BUY_VEHICLE
+    s, p = flow.handle_input(s, text="BMW X5 SUV für Familie, ca. 55.000 EUR")
+    assert s["step"] == flow.STEP_BUY_TIMEFRAME
+    assert s["answers"].get("voluntary_budget") == "55.000 EUR"
+    s, p = flow.handle_input(s, text="1")   # Sofort / diese Woche
+    assert s["step"] == flow.STEP_BUY_LOCATION
+    s, p = flow.handle_input(s, text="München")
+    assert s["step"] == flow.STEP_CALLBACK
+    s, p = flow.handle_input(s, text="Anruf ab 16 Uhr")
     assert s["done"] and s["label"] == "HOT"
     assert len(p["buttons"] or []) == 0
 
 
 def test_invalid_answer_repeats_question():
-    s = flow.new_state("Ich möchte kaufen")
+    s = flow.new_state("Hallo")
+    assert s["step"] == flow.STEP_INTENT
     s2, p = flow.handle_input(s, text="keine ahnung")
-    assert s2["step"] == flow.STEP_BUY_URGENCY and p["buttons"]
+    assert s2["step"] == flow.STEP_INTENT and p["buttons"]
 
 
 def test_sell_flow_free_text():
+    # §3 Seller: Vehicle -> Timeframe -> Location -> Callback (no mandatory price)
     s = flow.new_state("I want to sell my car")
-    s, _ = flow.handle_input(s, reply_id="quick")
     assert s["step"] == flow.STEP_SELL_VEHICLE
     s, _ = flow.handle_input(s, text="Audi A4 2019")
-    s, _ = flow.handle_input(s, text="18000")
+    assert s["step"] == flow.STEP_SELL_TIMEFRAME
+    s, _ = flow.handle_input(s, reply_id="quick")
+    assert s["step"] == flow.STEP_SELL_LOCATION
+    s, _ = flow.handle_input(s, text="Ingolstadt")
+    assert s["step"] == flow.STEP_CALLBACK
+    s, _ = flow.handle_input(s, text="WhatsApp after 17:00")
     assert s["done"] and s["label"] == "HOT" and s["answers"]["vehicle"] == "Audi A4 2019"
+
+
+def test_advertised_buyer_and_combined_sell_source_flows():
+    # §4 Advertised Buyer: fast 1-step (NO checklist) -> HOT
+    s_adv = flow.new_state("Ist der Porsche 911 noch verfügbar?")
+    assert s_adv["intent"] == "ADVERTISED_BUYER" and s_adv["step"] == flow.STEP_ADV_DETAILS
+    s_adv, _ = flow.handle_input(s_adv, text="Porsche 911 Carrera, Besichtigung morgen 14 Uhr, biete 95.000 EUR")
+    assert s_adv["done"] and s_adv["label"] == "HOT"
+
+    # §6 Combined Sell + Source: 2 steps -> HOT
+    s_comb = flow.new_state("Ich möchte meinen Audi A6 verkaufen und einen BMW X5 suchen")
+    assert s_comb["intent"] == "SELL_AND_SOURCE" and s_comb["step"] == flow.STEP_COMB_VEHICLES
+    s_comb, _ = flow.handle_input(s_comb, text="Verkauf: Audi A6 2020 | Suche: BMW X5 ab 2022")
+    assert s_comb["step"] == flow.STEP_COMB_TIMING
+    s_comb, _ = flow.handle_input(s_comb, text="Zuerst Verkauf, dann Kauf; Anruf ab 15 Uhr")
+    assert s_comb["done"] and s_comb["label"] == "HOT"
 
 
 # ─── Whole channel & TwiML caller isolation ───────────────────────────────
@@ -125,10 +151,11 @@ def test_customer_qualification_and_owner_alert():
     reset()
     run(handler.handle_message(text_msg(CUSTOMER, "Hallo, ich suche einen Audi RS6", "m1"), "Max Muster"))
     first = sent_to(CUSTOMER)[-1]
-    assert first["type"] == "interactive" and "speichern" in body_of(first)
-    run(handler.handle_message(button_msg(CUSTOMER, "urgent", "Dringend", "m2")))
-    run(handler.handle_message(button_msg(CUSTOMER, "week", "Diese Woche", "m3")))
-    run(handler.handle_message(button_msg(CUSTOMER, "b50", "20.000-50.000 EUR", "m4")))
+    assert "speichern" in body_of(first)
+    run(handler.handle_message(text_msg(CUSTOMER, "Audi RS6 Avant für Langstrecke", "m2")))
+    run(handler.handle_message(button_msg(CUSTOMER, "week", "Sofort / diese Woche", "m3")))
+    run(handler.handle_message(text_msg(CUSTOMER, "München", "m4")))
+    run(handler.handle_message(text_msg(CUSTOMER, "Telefon ab 17 Uhr", "m5")))
 
     alert = sent_to(OWNER)[-1]
     assert "HOT" in body_of(alert) and "Max Muster" in body_of(alert)
@@ -161,17 +188,17 @@ def test_twilio_button_payload_is_parsed():
         "MessageSid": "TB1",
         "From": f"whatsapp:+{CUSTOMER}",
         "ProfileName": "Max",
-        "Body": "Hallo, ich suche einen BMW",
+        "Body": "Hallo",
     }))
     run(handler.handle_twilio_payload({
         "MessageSid": "TB2",
         "From": f"whatsapp:+{CUSTOMER}",
         "ProfileName": "Max",
-        "Body": "Dringend",
-        "ButtonPayload": "urgent",
+        "Body": "Fahrzeug suchen",
+        "ButtonPayload": "buy",
     }))
     st = store.get_session(CUSTOMER)
-    assert st["step"] == flow.STEP_BUY_TIMELINE and st["answers"]["buy_urgency"] == "urgent"
+    assert st["step"] == flow.STEP_BUY_VEHICLE and st["answers"]["intent"] == "buy"
 
 
 def test_duplicate_webhook_delivery_is_ignored():
@@ -212,9 +239,10 @@ def test_owner_commands_no_footer_and_help_menu():
 def test_owner_qualification_flow_not_hijacked_by_numbers():
     reset()
     run(handler.handle_message(text_msg(OWNER, "Hallo, ich möchte ein Auto kaufen", "q0"), "Founder"))
-    run(handler.handle_message(text_msg(OWNER, "1", "q1"), "Founder"))
+    run(handler.handle_message(text_msg(OWNER, "BMW X5 Kombi", "q1"), "Founder"))
+    run(handler.handle_message(text_msg(OWNER, "1", "q2"), "Founder"))
     st = store.get_session(OWNER)
-    assert st["mode"] == "qualify" and st["step"] == flow.STEP_BUY_TIMELINE
+    assert st["mode"] == "qualify" and st["step"] == flow.STEP_BUY_LOCATION
 
 
 # ─── Customer search & duplicate-name disambiguation ──────────────────────
@@ -391,11 +419,10 @@ def test_customer_document_ocr_during_sell_qualification():
     handler.ocr_extract, handler.download_media = fake_ocr, fake_download
     try:
         run(handler.handle_message(text_msg(CUSTOMER, "Ich möchte mein Auto verkaufen", "d1"), "Anna"))
-        run(handler.handle_message(button_msg(CUSTOMER, "quick", "Schnell verkaufen", "d2")))
-        run(handler.handle_message({"id": "d3", "from": CUSTOMER, "type": "image", "image": {"id": "MEDIA1", "mime_type": "image/jpeg"}}))
+        run(handler.handle_message({"id": "d2", "from": CUSTOMER, "type": "image", "image": {"id": "MEDIA1", "mime_type": "image/jpeg"}}))
         lead = store.find_lead_by_phone(CUSTOMER)
         assert lead["manufacturer"] == "BMW" and lead["vin"] == "WBA12345678901234"
-        assert "Preisvorstellung" in body_of(sent_to(CUSTOMER)[-1])
+        assert "Zeitraum" in body_of(sent_to(CUSTOMER)[-1])
     finally:
         handler.ocr_extract, handler.download_media = orig_ocr, orig_dl
 

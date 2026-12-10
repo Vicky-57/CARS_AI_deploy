@@ -255,33 +255,131 @@ def short_id(row: Dict) -> str:
 
 # ─── Sender rules ─────────────────────────────────────────────────────────
 
-def get_rule(sender_email: str) -> Optional[str]:
+def _normalize_pattern(pattern: str) -> str:
+    p = (pattern or "").lower().strip()
+    if p.startswith("@"):
+        p = p[1:]
+    return p
+
+
+def get_rule_record(sender_email: str) -> Optional[Dict]:
+    """Return full sender_rules row (pattern, rule, sync_to_strato, notes) if matched by email or domain."""
     addr = (sender_email or "").lower().strip()
     dom = addr.split("@")[-1] if "@" in addr else ""
+    if not addr:
+        return None
     if _use_memory():
-        return _mem_rules.get(addr) or _mem_rules.get(dom)
-    if addr in _mem_rules:
-        return _mem_rules[addr]
+        r = _mem_rules.get(addr) or _mem_rules.get(dom)
+        if not r:
+            return None
+        return r if isinstance(r, dict) else {"pattern": addr if addr in _mem_rules else dom, "rule": r, "sync_to_strato": True}
     try:
-        rows = _sb().table("sender_rules").select("pattern,rule").in_("pattern", [addr, dom]).execute().data or []
-        by_pat = {r["pattern"]: r["rule"] for r in rows}
+        candidates = [c for c in (addr, dom) if c]
+        rows = _sb().table("sender_rules").select("*").in_("pattern", candidates).execute().data or []
+        by_pat = {r["pattern"]: r for r in rows}
         return by_pat.get(addr) or by_pat.get(dom)
     except Exception as e:
         _warn_once(e)
         return None
 
 
-def set_rule(pattern: str, rule: str) -> None:
-    pattern = (pattern or "").lower().strip()
+def get_rule(sender_email: str) -> Optional[str]:
+    rec = get_rule_record(sender_email)
+    return rec.get("rule") if rec else None
+
+
+def set_rule(pattern: str, rule: str, sync_to_strato: bool = True, notes: Optional[str] = None) -> Optional[Dict]:
+    pattern = _normalize_pattern(pattern)
     if not pattern or rule not in ("allow", "deny"):
-        return
-    _mem_rules[pattern] = rule
+        return None
+    rec = {
+        "pattern": pattern,
+        "rule": rule,
+        "sync_to_strato": bool(sync_to_strato),
+        "notes": notes or None,
+        "created_at": _now(),
+    }
+    _mem_rules[pattern] = rec
     if _use_memory():
-        return
+        return rec
     try:
-        _sb().table("sender_rules").upsert({"pattern": pattern, "rule": rule}, on_conflict="pattern").execute()
+        payload = {"pattern": pattern, "rule": rule, "sync_to_strato": bool(sync_to_strato)}
+        if notes is not None:
+            payload["notes"] = notes
+        res = _sb().table("sender_rules").upsert(payload, on_conflict="pattern").execute()
+        return res.data[0] if res.data else rec
     except Exception as e:
         _warn_once(e)
+        return rec
+
+
+def list_rules(rule: Optional[str] = "deny", limit: int = 200) -> List[Dict]:
+    if _use_memory():
+        out = []
+        for k, v in _mem_rules.items():
+            row = v if isinstance(v, dict) else {"pattern": k, "rule": v, "sync_to_strato": True}
+            if not rule or row.get("rule") == rule:
+                out.append(row)
+        return out[:limit]
+    try:
+        q = _sb().table("sender_rules").select("*").order("created_at", desc=True).limit(limit)
+        if rule:
+            q = q.eq("rule", rule)
+        return q.execute().data or []
+    except Exception as e:
+        _warn_once(e)
+        return []
+
+
+def delete_rule(pattern: str) -> bool:
+    pat = _normalize_pattern(pattern)
+    if not pat:
+        return False
+    _mem_rules.pop(pat, None)
+    if _use_memory():
+        return True
+    try:
+        _sb().table("sender_rules").delete().eq("pattern", pat).execute()
+        return True
+    except Exception as e:
+        _warn_once(e)
+        return False
+
+
+def bulk_mark_sender_spam(pattern: str) -> int:
+    """Retroactively mark all existing email_triage rows matching exact email or domain as Suspected Spam."""
+    pat = _normalize_pattern(pattern)
+    if not pat:
+        return 0
+    is_email = "@" in pat
+    updates = {
+        "decision": "drop",
+        "category": "spam",
+        "tag": "Suspected Spam",
+        "draft_status": "none",
+        "resolution": "no",
+        "resolved_at": _now(),
+        "reason": f"Blocked sender rule ({pat})",
+    }
+    if _use_memory():
+        cnt = 0
+        for r in _mem_triage:
+            se = (r.get("sender_email") or "").lower()
+            if (is_email and se == pat) or (not is_email and (se == pat or se.endswith("@" + pat) or se.endswith("." + pat))):
+                r.update(updates)
+                cnt += 1
+        return cnt
+    try:
+        sb = _sb()
+        if is_email:
+            res = sb.table("email_triage").update(updates).ilike("sender_email", pat).execute()
+            return len(res.data or [])
+        res = sb.table("email_triage").update(updates).ilike("sender_email", f"%@{pat}").execute()
+        res_sub = sb.table("email_triage").update(updates).ilike("sender_email", f"%.{pat}").execute()
+        return len(res.data or []) + len(res_sub.data or [])
+    except Exception as e:
+        _warn_once(e)
+        return 0
 
 
 # ─── B2B Deals (§7 Dedicated B2B CRM Page) ────────────────────────────────
