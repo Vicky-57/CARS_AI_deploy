@@ -533,6 +533,81 @@ def list_upcoming_meetings(limit: int = 10, days_ahead: int = 14) -> List[Dict]:
     return events[:limit]
 
 
+def list_meetings_for_range(
+    start_date: date,
+    end_date: Optional[date] = None,
+    limit: int = 25,
+    include_outlook: bool = False,
+) -> List[Dict]:
+    """Return active meetings overlapping [start_date, end_date] inclusive in Europe/Berlin local time."""
+    end_d = end_date or start_date
+    if end_d < start_date:
+        start_date, end_d = end_d, start_date
+    start_local = datetime.combine(start_date, time(0, 0), tzinfo=BERLIN_TZ)
+    end_local = datetime.combine(end_d + timedelta(days=1), time(0, 0), tzinfo=BERLIN_TZ)
+    events = _fetch_db_meetings(
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+        include_outlook=include_outlook,
+    )
+    return events[:limit]
+
+
+def check_proposed_slot(
+    day: date,
+    hhmm: str,
+    duration_minutes: int = DEFAULT_DURATION_MIN,
+    is_offline: bool = True,
+    now_utc: Optional[datetime] = None,
+    include_outlook: bool = True,
+) -> Dict:
+    """
+    Validate an arbitrary spoken date + HH:MM slot against working days/hours,
+    past-time guard, and calendar/buffer conflicts.
+    Returns {"ok": True, "slot": {...}} or {"ok": False, "reason": str, "conflicts": [...]}.
+    """
+    try:
+        parts = (hhmm or "").strip().split(":")
+        hour, minute = int(parts[0]), int(parts[1]) if len(parts) > 1 else 0
+        t_obj = time(hour, minute)
+    except Exception:
+        return {"ok": False, "reason": "invalid_time", "conflicts": []}
+
+    if day.weekday() not in WORK_DAYS:
+        return {"ok": False, "reason": "closed_day", "conflicts": []}
+
+    start_local = datetime.combine(day, t_obj, tzinfo=BERLIN_TZ)
+    end_local = start_local + timedelta(minutes=duration_minutes)
+
+    day_open = datetime.combine(day, time(WORK_START_HOUR, 0), tzinfo=BERLIN_TZ)
+    day_close = datetime.combine(day, time(WORK_END_HOUR, 0), tzinfo=BERLIN_TZ)
+    if start_local < day_open or end_local > day_close:
+        return {"ok": False, "reason": "outside_hours", "conflicts": []}
+
+    now_berlin = (now_utc or datetime.now(timezone.utc)).astimezone(BERLIN_TZ)
+    if start_local < now_berlin + timedelta(minutes=5):
+        return {"ok": False, "reason": "past_time", "conflicts": []}
+
+    conflicts = find_conflicts(
+        start_local.astimezone(timezone.utc),
+        end_local.astimezone(timezone.utc),
+        is_offline=is_offline,
+        include_outlook=include_outlook,
+    )
+    if conflicts:
+        return {"ok": False, "reason": "conflict", "conflicts": conflicts}
+
+    return {
+        "ok": True,
+        "slot": {
+            "start_iso": start_local.astimezone(timezone.utc).isoformat(),
+            "end_iso": end_local.astimezone(timezone.utc).isoformat(),
+            "time": start_local.strftime("%H:%M"),
+            "label": f"{start_local.strftime('%H:%M')} - {end_local.strftime('%H:%M')}",
+        },
+    }
+
+
 def cancel_meeting(meeting_id: str) -> Optional[Dict]:
     from app.services import whatsapp_store as store
 

@@ -536,6 +536,278 @@ def test_whatsapp_reminders_and_done_sync():
     assert rs.find_reminder(rem["id"])["status"] == "COMPLETED"
 
 
+# ─── Founder Voice Commands (Local Whisper + Intent Router) ───────────────
+
+def audio_msg(sender, media_id, mid, mime="audio/ogg"):
+    return {"id": mid, "from": sender, "type": "audio", "audio": {"id": media_id, "mime_type": mime}}
+
+
+def test_founder_voice_list_meetings_today_tomorrow_and_empty():
+    from app.services import voice_intent_service as vis
+
+    reset()
+    now_b = datetime.now(ms.BERLIN_TZ)
+    today_d = now_b.date()
+    tomorrow_d = today_d + timedelta(days=1)
+    after_d = today_d + timedelta(days=2)
+
+    # Seed one meeting today (23:00-23:45 Berlin or 15:00 Berlin) and one tomorrow
+    t_today_s = datetime.combine(today_d, time(15, 0), tzinfo=ms.BERLIN_TZ).astimezone(timezone.utc)
+    store._mem_meetings.append({
+        "id": "m_today",
+        "title": "Termin mit Thomas Müller",
+        "client_name": "Thomas Müller",
+        "vehicle": "BMW M4",
+        "status": "SCHEDULED",
+        "start_time": t_today_s.isoformat(),
+        "end_time": (t_today_s + timedelta(hours=1)).isoformat(),
+        "location_type": "OFFLINE_ONSITE",
+    })
+    t_tom_s = datetime.combine(tomorrow_d, time(11, 0), tzinfo=ms.BERLIN_TZ).astimezone(timezone.utc)
+    store._mem_meetings.append({
+        "id": "m_tom",
+        "title": "Termin mit Anna Weber",
+        "client_name": "Anna Weber",
+        "vehicle": "Audi RS6",
+        "status": "SCHEDULED",
+        "start_time": t_tom_s.isoformat(),
+        "end_time": (t_tom_s + timedelta(hours=1)).isoformat(),
+        "location_type": "ONLINE",
+    })
+
+    transcripts = {
+        "AUD_TODAY": ("Was sind meine Termine heute?", "de", {"intent": "list_meetings", "date_from": today_d.isoformat(), "date_to": today_d.isoformat(), "confidence": 0.95, "language": "de"}),
+        "AUD_TOM": ("What are my meetings tomorrow?", "en", {"intent": "list_meetings", "date_from": tomorrow_d.isoformat(), "date_to": tomorrow_d.isoformat(), "confidence": 0.95, "language": "en"}),
+        "AUD_EMPTY": ("Termine übermorgen", "de", {"intent": "list_meetings", "date_from": after_d.isoformat(), "date_to": after_d.isoformat(), "confidence": 0.92, "language": "de"}),
+    }
+
+    current_id = {"val": None}
+    orig_dl, orig_tr, orig_parse = handler.download_media, handler.transcribe_voice, vis.parse_voice_command
+
+    async def fake_dl(media_id):
+        current_id["val"] = media_id
+        return b"OggS-audio", "audio/ogg"
+
+    async def fake_tr(data, mime):
+        txt, lang, _ = transcripts[current_id["val"]]
+        return {"text": txt, "language": lang, "duration": 3.2}
+
+    async def fake_parse(transcript, now_berlin=None, detected_lang=None):
+        _, _, payload = transcripts[current_id["val"]]
+        return vis.validate_voice_intent(payload, now_b, transcript=transcript, detected_lang=detected_lang)
+
+    handler.download_media, handler.transcribe_voice, vis.parse_voice_command = fake_dl, fake_tr, fake_parse
+    try:
+        # 1. Today -> includes Thomas Müller, excludes tomorrow's Anna Weber
+        run(handler.handle_message(audio_msg(OWNER, "AUD_TODAY", "v_l1")))
+        msgs = [body_of(m) for m in sent_to(OWNER)[-2:]]
+        assert "Was sind meine Termine heute?" in msgs[0]
+        assert "Thomas Müller" in msgs[1] and "Anna Weber" not in msgs[1]
+
+        # 2. Tomorrow -> includes Anna Weber, excludes Thomas Müller
+        run(handler.handle_message(audio_msg(OWNER, "AUD_TOM", "v_l2")))
+        msgs = [body_of(m) for m in sent_to(OWNER)[-2:]]
+        assert "I heard" in msgs[0]
+        assert "Anna Weber" in msgs[1] and "Thomas Müller" not in msgs[1]
+
+        # 3. Day after tomorrow -> empty
+        run(handler.handle_message(audio_msg(OWNER, "AUD_EMPTY", "v_l3")))
+        assert "Keine Termine" in body_of(sent_to(OWNER)[-1])
+    finally:
+        handler.download_media, handler.transcribe_voice, vis.parse_voice_command = orig_dl, orig_tr, orig_parse
+
+
+def test_founder_voice_schedule_full_disambig_clash_missing_and_past_date():
+    from app.services import voice_intent_service as vis
+
+    reset()
+    day = _next_mon_to_sat()
+    now_b = datetime.now(ms.BERLIN_TZ)
+
+    # Seed customers: 1 unique ("John Smith" / umlaut "Jürgen Böhm"), 2 duplicate "Müller"
+    store._mem_leads["l_john"] = {
+        "id": "l_john", "name": "John Smith", "phone": "+491701112233", "email": "john@smith.de",
+        "intent": "BUY_INTENT", "target_vehicle": "Porsche Taycan", "status": "QUALIFIED",
+    }
+    store._mem_leads["l_m1"] = {
+        "id": "l_m1", "name": "Thomas Müller", "phone": "+491702221111", "intent": "SELL_INTENT", "target_vehicle": "Audi A6",
+    }
+    store._mem_leads["l_m2"] = {
+        "id": "l_m2", "name": "Stefan Mueller", "phone": "+491702229999", "intent": "BUY_INTENT", "target_vehicle": "BMW X5",
+    }
+
+    audio_fixtures = {}
+    current_mid = {"val": None}
+    orig_dl, orig_tr, orig_parse = handler.download_media, handler.transcribe_voice, vis.parse_voice_command
+
+    async def fake_dl(media_id):
+        current_mid["val"] = media_id
+        return b"OggS", "audio/ogg"
+
+    async def fake_tr(data, mime):
+        fx = audio_fixtures[current_mid["val"]]
+        return {"text": fx["text"], "language": fx["lang"], "duration": 4.0}
+
+    async def fake_parse(transcript, now_berlin=None, detected_lang=None):
+        fx = audio_fixtures[current_mid["val"]]
+        return vis.validate_voice_intent(fx["intent"], now_b, transcript=transcript, detected_lang=detected_lang)
+
+    handler.download_media, handler.transcribe_voice, vis.parse_voice_command = fake_dl, fake_tr, fake_parse
+    try:
+        # Case A: Single match + date + time + online -> straight to Confirm card -> confirm by voice -> booked & logged in CRM comms!
+        audio_fixtures["V_BOOK"] = {
+            "text": f"Schedule a meeting with John Smith on {day.isoformat()} at 2 pm, online",
+            "lang": "en",
+            "intent": {
+                "intent": "schedule_meeting",
+                "customer_query": "John Smith",
+                "date": day.isoformat(),
+                "time": "14:00",
+                "format": "online",
+                "confidence": 0.96,
+                "language": "en",
+            },
+        }
+        run(handler.handle_message(audio_msg(OWNER, "V_BOOK", "vb1")))
+        confirm_body = body_of(sent_to(OWNER)[-1])
+        assert "Confirm Meeting" in confirm_body
+        assert "John Smith" in confirm_body and "14:00 - 15:00" in confirm_body and "Online" in confirm_body
+        assert len(store._mem_meetings) == 0  # Must NOT book before explicit confirmation!
+
+        # Confirm via spoken voice reply inside wizard ("Yes.")
+        audio_fixtures["V_YES"] = {"text": "Yes.", "lang": "en", "intent": {}}
+        run(handler.handle_message(audio_msg(OWNER, "V_YES", "vb2")))
+        booked_body = body_of(sent_to(OWNER)[-1])
+        assert "Meeting Booked" in booked_body and "John Smith" in booked_body
+        assert len(store._mem_meetings) == 1
+        assert any("Voice command:" in (c.get("body") or "") and c.get("lead_id") == "l_john" for c in store._mem_comms)
+
+        # Case B: Busy slot (14:00 on `day` is now taken!) -> warns & suggests free slots
+        audio_fixtures["V_CLASH"] = {
+            "text": f"Schedule meeting with John Smith on {day.isoformat()} at 14:00 online",
+            "lang": "en",
+            "intent": {
+                "intent": "schedule_meeting",
+                "customer_query": "John Smith",
+                "date": day.isoformat(),
+                "time": "14:00",
+                "format": "online",
+                "confidence": 0.95,
+                "language": "en",
+            },
+        }
+        run(handler.handle_message(audio_msg(OWNER, "V_CLASH", "vc1")))
+        clash_msgs = [body_of(m) for m in sent_to(OWNER)[-2:]]
+        assert "already booked" in clash_msgs[0]
+        assert "Free slots on" in clash_msgs[1]
+        run(handler.handle_message(text_msg(OWNER, "cancel", "vc2")))
+
+        # Case C: Duplicate customer disambiguation ("Müller" matches Thomas Müller & Stefan Mueller)
+        # Pre-spoken date/time (11:00) + missing format -> after picking customer 1, asks format, then Confirm!
+        audio_fixtures["V_DIS"] = {
+            "text": f"Plane einen Termin mit Herrn Müller am {day.isoformat()} um 11 Uhr",
+            "lang": "de",
+            "intent": {
+                "intent": "schedule_meeting",
+                "customer_query": "Herrn Müller",
+                "date": day.isoformat(),
+                "time": "11:00",
+                "format": None,
+                "confidence": 0.93,
+                "language": "de",
+            },
+        }
+        run(handler.handle_message(audio_msg(OWNER, "V_DIS", "vd1")))
+        assert "Which customer?" in body_of(sent_to(OWNER)[-1])
+        run(handler.handle_message(text_msg(OWNER, "1", "vd2")))  # Pick first Müller -> carries date & 11:00 forward, asks format!
+        assert "Meeting format" in body_of(sent_to(OWNER)[-1])
+        run(handler.handle_message(text_msg(OWNER, "2", "vd3")))  # Online -> Confirm card
+        assert "Confirm Meeting" in body_of(sent_to(OWNER)[-1]) and "11:00 - 12:00" in body_of(sent_to(OWNER)[-1])
+        run(handler.handle_message(text_msg(OWNER, "2", "vd4")))  # Cancel on confirm card
+        assert "Booking cancelled" in body_of(sent_to(OWNER)[-1])
+
+        # Case D: Missing time -> jumps directly to free-slot picker on spoken date
+        audio_fixtures["V_NOTIME"] = {
+            "text": f"Termin mit John Smith am {day.isoformat()}",
+            "lang": "de",
+            "intent": {
+                "intent": "schedule_meeting",
+                "customer_query": "John Smith",
+                "date": day.isoformat(),
+                "time": None,
+                "format": None,
+                "confidence": 0.90,
+                "language": "de",
+            },
+        }
+        run(handler.handle_message(audio_msg(OWNER, "V_NOTIME", "vnt1")))
+        assert "Free slots on" in body_of(sent_to(OWNER)[-1])
+        run(handler.handle_message(text_msg(OWNER, "cancel", "vnt2")))
+
+        # Case E: Past date -> warns past date and offers upcoming working days
+        past_d = (now_b.date() - timedelta(days=3)).isoformat()
+        audio_fixtures["V_PAST"] = {
+            "text": f"Termin mit John Smith am {past_d} um 10 Uhr",
+            "lang": "de",
+            "intent": {
+                "intent": "schedule_meeting",
+                "customer_query": "John Smith",
+                "date": past_d,
+                "time": "10:00",
+                "format": "online",
+                "confidence": 0.91,
+                "language": "de",
+            },
+        }
+        run(handler.handle_message(audio_msg(OWNER, "V_PAST", "vp1")))
+        past_msgs = [body_of(m) for m in sent_to(OWNER)[-2:]]
+        assert "in the past" in past_msgs[0]
+        assert "Select a date" in past_msgs[1]
+        run(handler.handle_message(text_msg(OWNER, "cancel", "vp2")))
+    finally:
+        handler.download_media, handler.transcribe_voice, vis.parse_voice_command = orig_dl, orig_tr, orig_parse
+
+
+def test_non_owner_voice_never_triggers_voice_actions_and_errors_are_friendly():
+    from app.services.whisper_service import VoiceNoteLimitError
+
+    reset()
+    tr_called = {"count": 0}
+    orig_dl, orig_tr = handler.download_media, handler.transcribe_voice
+
+    async def fake_dl(media_id):
+        return b"OggS", "audio/ogg"
+
+    async def fake_tr_count(data, mime):
+        tr_called["count"] += 1
+        return {"text": "Schedule a meeting with John Smith tomorrow at 2 pm", "language": "en", "duration": 3.0}
+
+    handler.download_media, handler.transcribe_voice = fake_dl, fake_tr_count
+    try:
+        # 1. Customer voice note must NOT run founder Whisper/intent router or create meetings
+        run(handler.handle_message(audio_msg(CUSTOMER, "CUST_AUD", "ca1"), "External Customer"))
+        assert tr_called["count"] == 0
+        assert len(store._mem_meetings) == 0
+
+        # 2. Duration cap error on owner voice note -> friendly warning
+        async def fake_tr_too_long(data, mime):
+            raise VoiceNoteLimitError("duration", 118.0, 90.0)
+
+        handler.transcribe_voice = fake_tr_too_long
+        run(handler.handle_message(audio_msg(OWNER, "LONG_AUD", "oa_long")))
+        assert "too long" in body_of(sent_to(OWNER)[-1])
+
+        # 3. Unexpected Whisper crash -> friendly bilingual fallback message
+        async def fake_tr_crash(data, mime):
+            raise RuntimeError("corrupt opus stream")
+
+        handler.transcribe_voice = fake_tr_crash
+        run(handler.handle_message(audio_msg(OWNER, "BAD_AUD", "oa_err")))
+        assert "konnte nicht transkribiert werden" in body_of(sent_to(OWNER)[-1])
+    finally:
+        handler.download_media, handler.transcribe_voice = orig_dl, orig_tr
+
+
 # ─── Transport security ───────────────────────────────────────────────────
 
 def test_signature_verification():

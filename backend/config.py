@@ -45,6 +45,9 @@ class Settings(BaseSettings):
 
     # Local AI Services
     WHISPER_MODEL_SIZE: str = "base"
+    WHISPER_PRELOAD_ON_STARTUP: bool = True
+    WHISPER_MAX_DURATION_SEC: int = 90
+    WHISPER_MAX_BYTES: int = 5_242_880  # 5 MB
 
     # Frontend URL (used for OAuth redirects)
     FRONTEND_URL: str = "https://car-agents-omega.vercel.app"

@@ -12,12 +12,14 @@ Founder Cockpit commands & interactive multi-step WhatsApp wizards:
 ────────────────────────────────────────────────────────────────────────
 """
 import logging
+import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 from app.services import crm_service as crm
 from app.services import document_service as docs
 from app.services import meeting_service as ms
+from app.services import voice_intent_service as voice_intent
 from app.services import whatsapp_store as store
 from app.services.whatsapp_service import download_media, send_message
 
@@ -54,7 +56,8 @@ HELP_TEXT = (
     "• `b2b` — B2B deals & offers\n"
     "• `reminders` • `done <id>` — follow-up reminders & completion sync\n"
     "• `convert <lead>` • `stage <client> <stage>`\n"
-    "• `cancel meeting` • `reschedule`"
+    "• `cancel meeting` • `reschedule`\n"
+    "• 🎤 Voice: _\"What are today's meetings?\"_ • _\"Termin mit Müller am Freitag um 15 Uhr\"_"
 )
 
 OWNER_CMDS = {
@@ -91,10 +94,14 @@ def is_owner_command(text: Optional[str]) -> bool:
     return cmd in OWNER_CMDS
 
 
+def _clean_token(text: Optional[str]) -> str:
+    return re.sub(r"[.!?,;:]+$", "", (text or "").strip()).strip().lower()
+
+
 def is_explicit_exit(text: Optional[str]) -> bool:
     if not text:
         return False
-    low = text.strip().lower()
+    low = _clean_token(text)
     return low in (
         "reset", "/reset", "cancel", "/cancel", "abort", "stop", "abbrechen",
         "help", "/help", "summary", "leads", "deals", "meetings",
@@ -157,17 +164,36 @@ def format_summary(leads: List[Dict], projects: List[Dict]) -> str:
     return base
 
 
+_SPOKEN_NUMBERS = {
+    "eins": 1, "one": 1, "erstens": 1, "first": 1,
+    "zwei": 2, "two": 2, "zweitens": 2, "second": 2,
+    "drei": 3, "three": 3, "drittens": 3, "third": 3,
+    "vier": 4, "four": 4,
+    "fünf": 5, "fuenf": 5, "five": 5,
+    "sechs": 6, "six": 6,
+    "sieben": 7, "seven": 7,
+    "acht": 8, "eight": 8,
+    "neun": 9, "nine": 9,
+    "zehn": 10, "ten": 10,
+}
+
+
 def _pick_index(text: str, reply_id: str, count: int, prefix: str = "") -> Optional[int]:
-    """Parse 1-based numbered input or `{prefix}{idx}` button ID into 0-based index."""
+    """Parse 1-based numbered input (digits or spoken words) or `{prefix}{idx}` button ID into 0-based index."""
     if reply_id and prefix and reply_id.startswith(prefix):
         tail = reply_id[len(prefix):]
         if tail.isdigit():
             idx = int(tail)
             if 0 <= idx < count:
                 return idx
-    raw = (text or "").strip()
+    raw = _clean_token(text)
+    raw = re.sub(r"^(?:nummer|nr\.?|number|option)\s+", "", raw).strip()
     if raw.isdigit():
         idx = int(raw) - 1
+        if 0 <= idx < count:
+            return idx
+    if raw in _SPOKEN_NUMBERS:
+        idx = _SPOKEN_NUMBERS[raw] - 1
         if 0 <= idx < count:
             return idx
     return None
@@ -870,16 +896,161 @@ async def _cmd_stage(phone: str, arg: str) -> None:
         await send_message(phone, f"❌ Could not update stage for '{parts[0]}' -> '{parts[1]}'.")
 
 
+# ─── Founder Voice Command Router ─────────────────────────────────────────
+
+_DIRECT_VOICE_CMDS = {
+    "help", "hilfe", "reset",
+    "summary", "zusammenfassung", "status",
+    "leads", "anfragen",
+    "deals", "projekte", "projects",
+    "b2b",
+    "reminders", "erinnerungen", "tasks",
+    "mail", "emails", "triage",
+    "today", "heute", "inquiries",
+}
+
+
+async def handle_owner_voice(phone: str, transcript: str, detected_lang: str = "de") -> None:
+    """
+    Entry point for unprompted founder voice notes (outside an active wizard).
+    Echoes the recognized transcript so mishearings are immediately transparent,
+    parses structured meeting intents via Claude, and executes the matching handler.
+    """
+    clean_txt = (transcript or "").strip()
+    lang_hint = "de" if (detected_lang or "").lower().startswith("de") else "en"
+    heard_lbl = "Verstanden" if lang_hint == "de" else "I heard"
+    await send_message(phone, f'🎤 {heard_lbl}: _"{clean_txt}"_')
+
+    single_tok = _clean_token(clean_txt).lstrip("/")
+    if single_tok in _DIRECT_VOICE_CMDS:
+        await _dispatch_command(phone, single_tok, "", clean_txt)
+        return
+
+    parsed = await voice_intent.parse_voice_command(clean_txt, detected_lang=detected_lang)
+    await handle_voice_intent(phone, parsed)
+
+
+async def handle_voice_intent(phone: str, intent_data: Dict) -> None:
+    """Execute a validated founder voice intent (`list_meetings`, `schedule_meeting`, or `unknown`)."""
+    kind = intent_data.get("intent")
+    lang = intent_data.get("language") or "de"
+
+    if kind == "list_meetings":
+        d_from = date.fromisoformat(intent_data["date_from"]) if intent_data.get("date_from") else None
+        d_to = date.fromisoformat(intent_data["date_to"]) if intent_data.get("date_to") else None
+        await _cmd_list_meetings(phone, date_from=d_from, date_to=d_to, lang=lang)
+        return
+
+    if kind == "schedule_meeting":
+        await _voice_schedule(phone, intent_data)
+        return
+
+    store.save_session(phone, {"mode": "owner_help", "done": True})
+    if lang == "de":
+        hint = (
+            "🤔 Das konnte ich keinem Sprachbefehl zuordnen.\n"
+            "Versuchen Sie z. B.:\n"
+            "• _\"Was sind meine Termine heute?\"_\n"
+            "• _\"Plane einen Termin mit Herrn Müller am Freitag um 15 Uhr\"_\n\n"
+            + HELP_TEXT
+        )
+    else:
+        hint = (
+            "🤔 I didn't understand that voice command.\n"
+            "Try saying:\n"
+            "• _\"What are today's meetings?\"_\n"
+            "• _\"Schedule a meeting with Müller on Friday at 3 pm\"_\n\n"
+            + HELP_TEXT
+        )
+    await send_message(phone, hint, buttons=HELP_MENU_BUTTONS)
+
+
 # ─── Meetings: Schedule / List / Cancel / Reschedule ─────────────────────
 
-async def _cmd_list_meetings(phone: str) -> None:
-    upcoming = ms.list_upcoming_meetings(limit=10)
-    if not upcoming:
-        await send_message(phone, "🗓️ No upcoming meetings scheduled.")
+def _search_customers_fuzzy(query: str, limit: int = 8) -> List[Dict]:
+    """Search CRM customers with honorific stripping and German umlaut equivalence (e.g. Müller + Mueller)."""
+    q = voice_intent.clean_customer_query(query) or (query or "").strip()
+    if not q:
+        return []
+
+    ascii_q = (
+        q.replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+        .replace("Ä", "Ae").replace("Ö", "Oe").replace("Ü", "Ue")
+    )
+    uml_q = (
+        q.replace("ae", "ä").replace("oe", "ö").replace("ue", "ü")
+        .replace("Ae", "Ä").replace("Oe", "Ö").replace("Ue", "Ü")
+    )
+
+    variants: List[str] = []
+    for cand in (q, ascii_q, uml_q):
+        if cand and cand not in variants:
+            variants.append(cand)
+
+    merged: List[Dict] = []
+    seen_keys = set()
+    for cand in variants:
+        for cust in store.search_customers(cand, limit=limit):
+            ck = cust.get("key") or cust.get("lead_id") or cust.get("project_id") or cust.get("name")
+            if ck not in seen_keys:
+                seen_keys.add(ck)
+                merged.append(cust)
+
+    if merged:
+        return merged[:limit]
+
+    parts = q.split()
+    if len(parts) > 1 and len(parts[-1]) >= 3:
+        return _search_customers_fuzzy(parts[-1], limit=limit)
+    return []
+
+
+async def _cmd_list_meetings(
+    phone: str,
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    lang: str = "en",
+) -> None:
+    if date_from is None and date_to is None:
+        upcoming = ms.list_upcoming_meetings(limit=10)
+        if not upcoming:
+            await send_message(phone, "🗓️ No upcoming meetings scheduled.")
+            return
+        lines = ["🗓️ *Upcoming Meetings (Europe/Berlin):*\n"] + [
+            ms.format_meeting_line(m, i) for i, m in enumerate(upcoming, 1)
+        ]
+        await send_message(phone, "\n".join(lines))
         return
-    lines = ["🗓️ *Upcoming Meetings (Europe/Berlin):*\n"] + [
-        ms.format_meeting_line(m, i) for i, m in enumerate(upcoming, 1)
-    ]
+
+    d_start = date_from or date_to
+    d_end = date_to or d_start
+    if d_end < d_start:
+        d_start, d_end = d_end, d_start
+
+    meetings = ms.list_meetings_for_range(d_start, d_end, limit=25)
+    today = datetime.now(ms.BERLIN_TZ).date()
+
+    if d_start == d_end:
+        d_fmt = d_start.strftime("%a %d.%m.%Y")
+        if d_start == today:
+            hdr = f"🗓️ *Termine heute ({d_fmt}, Europe/Berlin):*" if lang == "de" else f"🗓️ *Meetings today ({d_fmt}, Europe/Berlin):*"
+            empty = f"🗓️ Keine Termine heute ({d_fmt})." if lang == "de" else f"🗓️ No meetings scheduled today ({d_fmt})."
+        elif d_start == today + timedelta(days=1):
+            hdr = f"🗓️ *Termine morgen ({d_fmt}, Europe/Berlin):*" if lang == "de" else f"🗓️ *Meetings tomorrow ({d_fmt}, Europe/Berlin):*"
+            empty = f"🗓️ Keine Termine morgen ({d_fmt})." if lang == "de" else f"🗓️ No meetings scheduled tomorrow ({d_fmt})."
+        else:
+            hdr = f"🗓️ *Termine am {d_fmt} (Europe/Berlin):*" if lang == "de" else f"🗓️ *Meetings on {d_fmt} (Europe/Berlin):*"
+            empty = f"🗓️ Keine Termine am {d_fmt}." if lang == "de" else f"🗓️ No meetings scheduled on {d_fmt}."
+    else:
+        rng = f"{d_start.strftime('%d.%m.')} – {d_end.strftime('%d.%m.%Y')}"
+        hdr = f"🗓️ *Termine {rng} (Europe/Berlin):*" if lang == "de" else f"🗓️ *Meetings {rng} (Europe/Berlin):*"
+        empty = f"🗓️ Keine Termine im Zeitraum {rng}." if lang == "de" else f"🗓️ No meetings scheduled for {rng}."
+
+    if not meetings:
+        await send_message(phone, empty)
+        return
+
+    lines = [hdr + "\n"] + [ms.format_meeting_line(m, i) for i, m in enumerate(meetings, 1)]
     await send_message(phone, "\n".join(lines))
 
 
@@ -949,22 +1120,181 @@ async def _start_schedule(phone: str, initial_query: str = "") -> None:
         await send_message(phone, "📅 *Schedule Meeting*\nSend the customer's phone number (or name/email):")
 
 
-async def _resolve_schedule_customer(phone: str, query: str) -> None:
-    matches = store.search_customers(query, limit=8)
+async def _voice_schedule(phone: str, intent_data: Dict) -> None:
+    """Start or fast-forward the meeting booking flow from a parsed founder voice command."""
+    state: Dict = {
+        "mode": "owner_schedule",
+        "done": True,
+        "voice_transcript": intent_data.get("transcript") or "",
+        "voice_customer_query": intent_data.get("customer_query"),
+        "voice_date": intent_data.get("date"),
+        "voice_time": intent_data.get("time"),
+        "voice_format": intent_data.get("format"),
+        "voice_address": intent_data.get("address"),
+        "past_date_rejected": bool(intent_data.get("past_date_rejected")),
+        "rejected_date": intent_data.get("rejected_date"),
+        "lang": intent_data.get("language") or "de",
+    }
+    await _advance_schedule_state(phone, state)
+
+
+async def _resolve_schedule_customer(phone: str, query: str, base_state: Optional[Dict] = None) -> None:
+    matches = _search_customers_fuzzy(query, limit=8)
+    state_template = dict(base_state or {"mode": "owner_schedule", "done": True})
+    state_template["mode"] = "owner_schedule"
+    state_template["done"] = True
+
     if not matches:
+        state_template["step"] = "sched_pick_customer"
+        store.save_session(phone, state_template)
         await send_message(phone, f"No customer found for '{query}'. Send another phone number, email, or name (or `cancel`):")
         return
     if len(matches) == 1:
-        cust = crm.to_session_ref(matches[0])
-        state = {"mode": "owner_schedule", "done": True, "step": "sched_pick_date", "customer": cust}
-        store.save_session(phone, state)
-        await _prompt_schedule_dates(phone, state)
+        state_template["customer"] = crm.to_session_ref(matches[0])
+        await _advance_schedule_state(phone, state_template)
         return
 
     refs = [crm.to_session_ref(m) for m in matches]
-    store.save_session(phone, {"mode": "owner_schedule", "done": True, "step": "sched_disambig", "candidates": refs})
+    state_template["step"] = "sched_disambig"
+    state_template["candidates"] = refs
+    store.save_session(phone, state_template)
     btns = [(f"scust_{i}", crm.disambiguate_row_title(m), crm.disambiguate_row_desc(m)) for i, m in enumerate(matches)]
     await send_message(phone, f"Found {len(matches)} matches for '{query}'. Which customer?", buttons=btns)
+
+
+async def _advance_schedule_state(phone: str, state: Dict) -> None:
+    """
+    Advance `owner_schedule` to the next missing decision point (customer -> date -> slot -> format -> confirm),
+    applying any pre-spoken voice parameters while validating working days and slot conflicts.
+    """
+    # 1. Customer
+    if not state.get("customer"):
+        q = state.pop("voice_customer_query", None)
+        if q:
+            matches = _search_customers_fuzzy(q, limit=8)
+            if not matches:
+                recent = store.recent_customers(limit=5)
+                refs = [crm.to_session_ref(c) for c in recent]
+                state["step"] = "sched_pick_customer"
+                state["candidates"] = refs
+                store.save_session(phone, state)
+                if refs:
+                    btns = [(f"scust_{i}", crm.disambiguate_row_title(c), crm.disambiguate_row_desc(c)) for i, c in enumerate(recent)]
+                    await send_message(
+                        phone,
+                        f"No customer found for '{q}'. Pick a recent customer or send their name/phone/email (or `cancel`):",
+                        buttons=btns,
+                    )
+                else:
+                    await send_message(
+                        phone,
+                        f"No customer found for '{q}'. Send another phone number, email, or name (or `cancel`):",
+                    )
+                return
+            if len(matches) > 1:
+                refs = [crm.to_session_ref(m) for m in matches]
+                state["step"] = "sched_disambig"
+                state["candidates"] = refs
+                store.save_session(phone, state)
+                btns = [(f"scust_{i}", crm.disambiguate_row_title(m), crm.disambiguate_row_desc(m)) for i, m in enumerate(matches)]
+                await send_message(phone, f"Found {len(matches)} matches for '{q}'. Which customer?", buttons=btns)
+                return
+            state["customer"] = crm.to_session_ref(matches[0])
+        else:
+            recent = store.recent_customers(limit=5)
+            refs = [crm.to_session_ref(c) for c in recent]
+            state["step"] = "sched_pick_customer"
+            state["candidates"] = refs
+            store.save_session(phone, state)
+            if refs:
+                btns = [(f"scust_{i}", crm.disambiguate_row_title(c), crm.disambiguate_row_desc(c)) for i, c in enumerate(recent)]
+                await send_message(
+                    phone,
+                    "📅 *Schedule Meeting*\nSend customer phone number (or name/email), or pick a recent customer:",
+                    buttons=btns,
+                )
+            else:
+                await send_message(phone, "📅 *Schedule Meeting*\nSend the customer's phone number (or name/email):")
+            return
+
+    # 2. Date
+    if not state.get("chosen_date"):
+        if state.pop("past_date_rejected", False):
+            rej = state.pop("rejected_date", "") or "that date"
+            await send_message(phone, f"⚠️ The spoken date (*{rej}*) is in the past. Please choose an upcoming working day:")
+            await _prompt_schedule_dates(phone, state)
+            return
+        v_date = state.pop("voice_date", None)
+        if v_date:
+            d_obj = date.fromisoformat(v_date)
+            if d_obj.weekday() not in ms.WORK_DAYS:
+                await send_message(
+                    phone,
+                    f"⚠️ *{d_obj.strftime('%a %d.%m.%Y')}* is closed (working days Mon–Sat). Please select a working day:",
+                )
+                await _prompt_schedule_dates(phone, state)
+                return
+            state["chosen_date"] = d_obj.isoformat()
+        else:
+            await _prompt_schedule_dates(phone, state)
+            return
+
+    # 3. Time / Slot
+    if not state.get("chosen_slot"):
+        d_obj = date.fromisoformat(state["chosen_date"])
+        v_time = state.pop("voice_time", None)
+        if v_time:
+            is_off = not (state.get("voice_format") == "online" or state.get("location_type") == "ONLINE")
+            chk = ms.check_proposed_slot(d_obj, v_time, is_offline=is_off, include_outlook=not store.MEMORY)
+            if chk["ok"]:
+                state["chosen_slot"] = chk["slot"]
+            else:
+                reason = chk.get("reason")
+                if reason == "outside_hours":
+                    warn = f"⚠️ *{v_time}* is outside working hours (09:00–18:00 Europe/Berlin)."
+                elif reason == "past_time":
+                    warn = f"⚠️ *{v_time}* on *{_date_label(d_obj)}* has already passed."
+                else:
+                    warn = f"⚠️ *{v_time}* on *{_date_label(d_obj)}* is already booked (or overlaps travel buffer)."
+                await send_message(phone, warn)
+                await _prompt_schedule_slots(phone, state, d_obj)
+                return
+        else:
+            await _prompt_schedule_slots(phone, state, d_obj)
+            return
+
+    # 4. Reschedule shortcut
+    if state.get("reschedule_id"):
+        state["location_type"] = "OFFLINE_ONSITE"
+        state["location_address"] = ""
+        await _prompt_schedule_confirm(phone, state)
+        return
+
+    # 5. Format & Address
+    if not state.get("location_type"):
+        v_fmt = state.pop("voice_format", None)
+        if v_fmt == "online":
+            state["location_type"] = "ONLINE"
+            state["location_address"] = "Online / Video Call"
+        elif v_fmt == "offline":
+            state["location_type"] = "OFFLINE_ONSITE"
+            cust_addr = (state.get("customer") or {}).get("address") or ""
+            state["location_address"] = state.pop("voice_address", None) or cust_addr or "CAR-AGENTS Office (Vor Ort)"
+        else:
+            state["step"] = "sched_pick_type"
+            store.save_session(phone, state)
+            await send_message(
+                phone,
+                "📍 Meeting format:",
+                buttons=[
+                    ("stype_offline", "📍 Offline (Vor Ort)", "30-min travel buffer"),
+                    ("stype_online", "💻 Online", "Video / Phone call"),
+                ],
+            )
+            return
+
+    # 6. Confirm card (mandatory before any DB/calendar write)
+    await _prompt_schedule_confirm(phone, state)
 
 
 async def _prompt_schedule_dates(phone: str, state: Dict) -> None:
@@ -983,9 +1313,18 @@ async def _prompt_schedule_dates(phone: str, state: Dict) -> None:
 
 
 async def _prompt_schedule_slots(phone: str, state: Dict, chosen_day: date) -> None:
-    slots = ms.get_free_slots(chosen_day, duration_minutes=ms.DEFAULT_DURATION_MIN, is_offline=True)
+    is_off = not (state.get("voice_format") == "online" or state.get("location_type") == "ONLINE")
+    slots = ms.get_free_slots(chosen_day, duration_minutes=ms.DEFAULT_DURATION_MIN, is_offline=is_off)
     if not slots:
-        await send_message(phone, f"No free slots on {_date_label(chosen_day)} (09:00-18:00 w/ 30m travel buffer). Please pick another date or `cancel`.")
+        state["chosen_date"] = None
+        days = _next_working_days(7)
+        state["days"] = [d.isoformat() for d in days]
+        state["step"] = "sched_pick_date"
+        store.save_session(phone, state)
+        await send_message(
+            phone,
+            f"No free slots on {_date_label(chosen_day)} (09:00-18:00 w/ 30m travel buffer). Please pick another date or `cancel`.",
+        )
         return
     state["chosen_date"] = chosen_day.isoformat()
     state["slots"] = slots
@@ -998,16 +1337,16 @@ async def _prompt_schedule_slots(phone: str, state: Dict, chosen_day: date) -> N
 
 async def _handle_schedule_step(phone: str, state: Dict, raw_text: str, btn_id: str) -> None:
     step = state.get("step")
-    low = (raw_text or "").strip().lower()
+    low = _clean_token(raw_text)
 
     if step == "sched_pick_customer":
         cands = state.get("candidates") or []
         idx = _pick_index(low, btn_id, len(cands), prefix="scust_")
         if idx is not None:
             state["customer"] = cands[idx]
-            await _prompt_schedule_dates(phone, state)
+            await _advance_schedule_state(phone, state)
             return
-        await _resolve_schedule_customer(phone, (raw_text or "").strip())
+        await _resolve_schedule_customer(phone, (raw_text or "").strip(), base_state=state)
         return
 
     if step == "sched_disambig":
@@ -1015,9 +1354,9 @@ async def _handle_schedule_step(phone: str, state: Dict, raw_text: str, btn_id: 
         idx = _pick_index(low, btn_id, len(cands), prefix="scust_")
         if idx is not None:
             state["customer"] = cands[idx]
-            await _prompt_schedule_dates(phone, state)
+            await _advance_schedule_state(phone, state)
             return
-        await _resolve_schedule_customer(phone, (raw_text or "").strip())
+        await _resolve_schedule_customer(phone, (raw_text or "").strip(), base_state=state)
         return
 
     if step == "sched_pick_date":
@@ -1027,41 +1366,32 @@ async def _handle_schedule_step(phone: str, state: Dict, raw_text: str, btn_id: 
         if not chosen_day:
             await send_message(phone, f"Please pick 1-{len(days_iso)} or send a date like `20.11.2026`.")
             return
-        await _prompt_schedule_slots(phone, state, chosen_day)
+        state["chosen_date"] = chosen_day.isoformat()
+        await _advance_schedule_state(phone, state)
         return
 
     if step == "sched_pick_slot":
         slots = state.get("slots") or []
         idx = _pick_index(low, btn_id, len(slots), prefix="sslot_")
         if idx is None:
+            # Also allow speaking/typing an exact slot time like "14:00" or "15 Uhr"
+            norm_t = voice_intent.normalize_business_time(raw_text, transcript=raw_text)
+            if norm_t:
+                idx = next((i for i, s in enumerate(slots) if s.get("time") == norm_t), None)
+        if idx is None:
             await send_message(phone, f"Please select a free slot (1-{len(slots)}).")
             return
         state["chosen_slot"] = slots[idx]
-        # If rescheduling an existing meeting, skip type/address -> go straight to reschedule confirm
-        if state.get("reschedule_id"):
-            state["location_type"] = "OFFLINE_ONSITE"
-            state["location_address"] = ""
-            await _prompt_schedule_confirm(phone, state)
-            return
-        state["step"] = "sched_pick_type"
-        store.save_session(phone, state)
-        await send_message(
-            phone,
-            "📍 Meeting format:",
-            buttons=[
-                ("stype_offline", "📍 Offline (Vor Ort)", "30-min travel buffer"),
-                ("stype_online", "💻 Online", "Video / Phone call"),
-            ],
-        )
+        await _advance_schedule_state(phone, state)
         return
 
     if step == "sched_pick_type":
-        if btn_id == "stype_online" or low in ("2", "online"):
+        if btn_id == "stype_online" or low in ("2", "zwei", "two", "online", "video", "telefon"):
             state["location_type"] = "ONLINE"
             state["location_address"] = "Online / Video Call"
             await _prompt_schedule_confirm(phone, state)
             return
-        if btn_id == "stype_offline" or low in ("1", "offline", "vor ort"):
+        if btn_id == "stype_offline" or low in ("1", "eins", "one", "offline", "vor ort", "onsite", "büro", "im büro"):
             state["location_type"] = "OFFLINE_ONSITE"
             cust_addr = (state.get("customer") or {}).get("address") or ""
             state["step"] = "sched_address"
@@ -1077,11 +1407,12 @@ async def _handle_schedule_step(phone: str, state: Dict, raw_text: str, btn_id: 
 
     if step == "sched_address":
         cust_addr = (state.get("customer") or {}).get("address") or ""
+        idx = _pick_index(low, btn_id, 2 if cust_addr else 1)
         if btn_id == "addr_cust" and cust_addr:
             addr = cust_addr
-        elif btn_id == "addr_office" or (cust_addr and low == "2") or (not cust_addr and low == "1"):
+        elif btn_id == "addr_office" or (cust_addr and idx == 1) or (not cust_addr and idx == 0):
             addr = "CAR-AGENTS Office"
-        elif cust_addr and low == "1":
+        elif cust_addr and idx == 0:
             addr = cust_addr
         else:
             addr = (raw_text or "").strip() or "CAR-AGENTS Office"
@@ -1090,11 +1421,13 @@ async def _handle_schedule_step(phone: str, state: Dict, raw_text: str, btn_id: 
         return
 
     if step == "sched_confirm":
-        if btn_id == "sconf_no" or low in ("2", "no", "nein", "cancel"):
+        if btn_id == "sconf_no" or low in ("2", "zwei", "two", "no", "nein", "cancel", "abbrechen"):
             store.delete_session(phone)
             await send_message(phone, "❌ Booking cancelled.")
             return
-        if btn_id == "sconf_yes" or low in ("1", "yes", "ja", "confirm", "ok"):
+        if btn_id == "sconf_yes" or low in (
+            "1", "eins", "one", "yes", "ja", "confirm", "bestätigen", "bestaetigen", "ja bestätigen", "ja bitte", "yes confirm", "ok", "passt"
+        ):
             await _finalize_schedule(phone, state)
             return
         await send_message(phone, "Please reply 1 (Confirm) or 2 (Cancel).")
@@ -1108,8 +1441,10 @@ async def _prompt_schedule_confirm(phone: str, state: Dict) -> None:
     d = date.fromisoformat(state["chosen_date"])
     loc = "Online" if state.get("location_type") == "ONLINE" else f"Offline — {state.get('location_address') or 'Vor Ort'}"
     action_lbl = "Confirm Reschedule" if state.get("reschedule_id") else "Confirm Meeting"
+    voice_line = f'🎤 Voice: _"{state["voice_transcript"]}"_\n\n' if state.get("voice_transcript") else ""
     card = (
         f"📅 *{action_lbl}*\n\n"
+        f"{voice_line}"
         f"👤 Client: {cust['name']}" + (f" ({cust['phone']})" if cust.get("phone") else "") + "\n"
         f"🚗 Deal: {cust.get('vehicle') or 'Vehicle TBD'} ({cust.get('deal_type') or 'UNKNOWN'})\n"
         f"🗓️ Date: {d.strftime('%a %d.%m.%Y')}\n"
@@ -1135,6 +1470,7 @@ async def _finalize_schedule(phone: str, state: Dict) -> None:
         await send_message(phone, f"✅ *Meeting Rescheduled!*\n👤 {cust['name']}\n🗓️ {state['chosen_date']} {slot['label']} (Europe/Berlin)")
         return
 
+    voice_note_txt = f"Booked via founder voice command: \"{state['voice_transcript']}\"" if state.get("voice_transcript") else ""
     res = ms.create_meeting(
         client_name=cust["name"],
         start_utc=dt_s,
@@ -1147,11 +1483,27 @@ async def _finalize_schedule(phone: str, state: Dict) -> None:
         project_id=cust.get("project_id"),
         location_type=state.get("location_type") or "OFFLINE_ONSITE",
         location_address=state.get("location_address") or "",
+        notes=voice_note_txt,
     )
     if res.get("conflict"):
         await send_message(phone, "⚠️ Clash detected (another meeting or travel buffer overlaps)! Picking a fresh free slot...")
         await _prompt_schedule_slots(phone, state, date.fromisoformat(state["chosen_date"]))
         return
+
+    if state.get("voice_transcript"):
+        store.save_communication({
+            "lead_id": cust.get("lead_id"),
+            "channel": "WHATSAPP",
+            "sender_name": "Founder (Voice)",
+            "sender_contact": phone,
+            "subject": "Founder Voice Meeting Scheduled",
+            "body": (
+                f"🎤 Voice command: \"{state['voice_transcript']}\"\n"
+                f"Meeting booked with {cust['name']} on {state['chosen_date']} at {slot['label']} "
+                f"({state.get('location_address') or 'Offline'})."
+            ),
+            "is_inbound": False,
+        })
 
     store.delete_session(phone)
     invite_note = "\n📅 Added to Google Calendar." if res.get("calendar_synced") else ""

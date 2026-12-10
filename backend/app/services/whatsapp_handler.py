@@ -121,15 +121,74 @@ async def handle_twilio_payload(form: Dict) -> None:
             pass
 
 
+# ─── Voice transcription helper (kept top-level so tests can monkeypatch) ──
+
+async def transcribe_voice(data: bytes, mime: str) -> Dict:
+    from app.services.whisper_service import transcribe_bytes_detailed
+    suffix = _MIME_SUFFIX.get((mime or "").split(";")[0].strip().lower(), ".ogg")
+    return await asyncio.to_thread(transcribe_bytes_detailed, data, suffix)
+
+
+async def _transcribe_owner_voice(phone: str, inp: Dict) -> Optional[Dict]:
+    """Download & transcribe a founder voice note, sending a clear reply on limit/error."""
+    from app.services.whisper_service import VoiceNoteLimitError
+
+    if not inp.get("media_id"):
+        await send_message(phone, "🎤 Voice note could not be read. Please try again or type `help`.")
+        return None
+
+    media = await download_media(inp["media_id"])
+    if not media:
+        await send_message(phone, "🎤 Could not download voice note. Please try again or type your command.")
+        return None
+
+    data, dl_mime = media
+    mime = inp.get("mime") or dl_mime
+    try:
+        res = await transcribe_voice(data, mime)
+    except VoiceNoteLimitError as lim:
+        if lim.reason == "duration":
+            await send_message(
+                phone,
+                f"⚠️ Voice note is too long ({int(lim.actual)}s — max {int(lim.limit)}s). "
+                "Please send a shorter voice note or type your command.",
+            )
+        else:
+            await send_message(
+                phone,
+                "⚠️ Voice note file is too large (max 5 MB). Please send a shorter voice note or type your command.",
+            )
+        return None
+    except Exception:
+        logger.exception("Voice transcription failed")
+        await send_message(
+            phone,
+            "🎤 Entschuldigung, die Sprachnachricht konnte nicht transkribiert werden. "
+            "Bitte erneut sprechen oder kurz tippen.\n"
+            "_(Sorry, I couldn't transcribe that voice note — please try again or type your command.)_",
+        )
+        return None
+
+    transcript = (res.get("text") or "").strip()
+    if not transcript:
+        await send_message(
+            phone,
+            "🎤 Ich konnte nichts Hörbares erkennen. Bitte noch einmal sprechen oder `help` tippen.\n"
+            "_(I couldn't hear any speech in that voice note. Please try again or type `help`.)_",
+        )
+        return None
+    return {"text": transcript, "language": res.get("language") or "de"}
+
+
 async def _resolve_audio_text(inp: Dict) -> Optional[str]:
     if inp["type"] == "audio" and inp["media_id"]:
         media = await download_media(inp["media_id"])
         if not media:
             return None
         try:
-            from app.services.whisper_service import transcribe_bytes
             data, mime = media
-            return await asyncio.to_thread(transcribe_bytes, data, _MIME_SUFFIX.get(mime, ".ogg"))
+            res = await transcribe_voice(data, inp.get("mime") or mime)
+            return res.get("text")
         except Exception:
             logger.exception("Voice transcription failed")
             return None
@@ -143,13 +202,37 @@ async def handle_message(msg: Dict, profile_name: Optional[str] = None) -> None:
     inp = _extract_input(msg)
 
     if phone in owner_phones():
-        text = ((await _resolve_audio_text(inp)) or inp.get("text") or "").strip()
-        btn_id = (inp.get("reply_id") or "").strip()
         session = store.get_session(phone)
         mode = (session or {}).get("mode", "qualify")
-
         in_qualify_flow = session is not None and mode == "qualify" and not session.get("done")
         in_owner_wizard = session is not None and mode.startswith("owner_") and mode != "owner_help"
+
+        # Dedicated Founder Voice Note path
+        if inp["type"] == "audio":
+            voice_res = await _transcribe_owner_voice(phone, inp)
+            if not voice_res:
+                return
+            transcript = voice_res["text"]
+            detected_lang = voice_res["language"]
+
+            # Inside an active multi-step founder wizard -> echo transcript and feed answer to step handler
+            if in_owner_wizard:
+                heard_lbl = "Verstanden" if detected_lang.startswith("de") else "I heard"
+                await send_message(phone, f'🎤 {heard_lbl}: _"{transcript}"_')
+                if owner.is_explicit_exit(transcript):
+                    store.delete_session(phone)
+                    await send_message(phone, "❌ Cancelled.")
+                    return
+                await owner.handle_owner(phone, inp, transcript)
+                return
+
+            if mode == "owner_help":
+                store.delete_session(phone)
+            await owner.handle_owner_voice(phone, transcript, detected_lang=detected_lang)
+            return
+
+        text = (inp.get("text") or "").strip()
+        btn_id = (inp.get("reply_id") or "").strip()
 
         # 1. Active founder multi-step wizard (schedule / upload / scan / disambig)
         if in_owner_wizard and not owner.is_explicit_exit(text):

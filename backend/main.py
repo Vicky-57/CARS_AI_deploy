@@ -18,12 +18,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from app.api.v1.router import api_router
 from app.services.scheduler_service import start_scheduler, stop_scheduler
+from app.services.whisper_service import preload_model_background
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan context manager to handle startup & shutdown events."""
     print("Starting CAR-AGENTS FastAPI backend & background automation scheduler...")
+    preload_model_background()
     start_scheduler()
     yield
     print("Shutting down CAR-AGENTS backend...")
