@@ -66,11 +66,16 @@ function isCustomerCategory(cat) {
   return ['seller', 'sourcing', 'sell_and_source', 'advertised_buyer', 'marketplace', 'lead_buy', 'lead_sell', 'lead_other', 'other'].includes(cat);
 }
 
-function isB2BCategory(cat, decision) {
-  return decision === 'b2b' || ['b2b_cooperation', 'b2b_offer', 'b2b_solicitation'].includes(cat);
+function isB2BCategory(cat, decision, tag) {
+  return decision === 'b2b' || ['b2b_cooperation', 'b2b_offer', 'b2b_solicitation'].includes(cat) || tag === 'B2B';
 }
 
-function isFlaggedCategory(cat, decision) {
+function isInvoiceCategory(cat, decision, tag) {
+  return cat === 'invoice' || decision === 'invoice' || tag === 'Invoice';
+}
+
+function isFlaggedCategory(cat, decision, tag) {
+  if (isB2BCategory(cat, decision, tag) || isInvoiceCategory(cat, decision, tag)) return false;
   return decision === 'drop' || ['spam', 'automated', 'marketing', 'b2b_advertising'].includes(cat);
 }
 
@@ -154,7 +159,7 @@ export default function TodayInquiries() {
       setReminders(remRows);
       if (whCfg) setWorkingHours(whCfg);
       if (rows.length && !selected) {
-        const firstLead = rows.find(r => !isFlaggedCategory(r.category, r.decision)) || rows[0];
+        const firstLead = rows.find(r => !isFlaggedCategory(r.category, r.decision, r.tag)) || rows[0];
         selectRow(firstLead);
       } else if (selected) {
         const refreshed = rows.find(r => r.id === selected.id);
@@ -380,14 +385,19 @@ export default function TodayInquiries() {
   });
 
   const getTabSlices = (rows) => {
-    const all = rows.filter(r => !isFlaggedCategory(r.category, r.decision) && !isB2BCategory(r.category, r.decision) && r.category !== 'invoice');
+    const all = rows.filter(
+      r =>
+        !isFlaggedCategory(r.category, r.decision, r.tag) &&
+        !isB2BCategory(r.category, r.decision, r.tag) &&
+        !isInvoiceCategory(r.category, r.decision, r.tag)
+    );
     return {
       ALL_LEADS: all,
       QUALIFIED: all.filter(r => r.is_qualified),
       NEEDS_INFO: all.filter(r => !r.is_qualified),
-      B2B: rows.filter(r => isB2BCategory(r.category, r.decision)),
-      INVOICES: rows.filter(r => r.category === 'invoice' || r.decision === 'invoice'),
-      FLAGGED: rows.filter(r => isFlaggedCategory(r.category, r.decision)),
+      B2B: rows.filter(r => isB2BCategory(r.category, r.decision, r.tag)),
+      INVOICES: rows.filter(r => isInvoiceCategory(r.category, r.decision, r.tag)),
+      FLAGGED: rows.filter(r => isFlaggedCategory(r.category, r.decision, r.tag)),
     };
   };
 
@@ -764,15 +774,15 @@ export default function TodayInquiries() {
                   const isSelected = selected?.id === r.id;
                   const params = r.extracted_params || {};
                   const veh = cleanText(params.manufacturer_model || '');
-                  const flagged = isFlaggedCategory(r.category, r.decision);
-                  const b2b = isB2BCategory(r.category, r.decision);
+                  const flagged = isFlaggedCategory(r.category, r.decision, r.tag);
+                  const b2b = isB2BCategory(r.category, r.decision, r.tag);
                   const displayName = formatContactName(r.sender_name || r.sender_email, r.sender_email, veh);
                   const initials = getCleanInitials(r.sender_name || r.sender_email, r.sender_email);
                   const dtStr = (() => {
                     try { return format(new Date(r.email_date || r.created_at), 'dd.MM · HH:mm'); } catch { return ''; }
                   })();
                   const avatarTone = flagged ? 'flagged' : b2b ? 'b2b' : r.is_qualified ? 'qualified' : 'needs-info';
-                  const isLeadItem = !flagged && !b2b && r.category !== 'invoice';
+                  const isLeadItem = !flagged && !b2b && !isInvoiceCategory(r.category, r.decision, r.tag);
 
                   return (
                     <div
@@ -861,7 +871,7 @@ export default function TodayInquiries() {
                     <div className="today-detail-top">
                       <div className="today-detail-head-info">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-                          {!isFlaggedCategory(selected.category, selected.decision) && !isB2BCategory(selected.category, selected.decision) && selected.category !== 'invoice' && (
+                          {!isFlaggedCategory(selected.category, selected.decision, selected.tag) && !isB2BCategory(selected.category, selected.decision, selected.tag) && !isInvoiceCategory(selected.category, selected.decision, selected.tag) && (
                             <span className={`today-pill ${selected.is_qualified ? 'today-pill-qualified' : 'today-pill-needs'}`}>
                               {selected.is_qualified ? <CheckCircle2 size={11} /> : <Clock size={11} />}
                               {selected.is_qualified ? 'Qualified' : 'Needs Info'}
