@@ -10,6 +10,7 @@ import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { cleanText, formatContactName, getCleanInitials } from '../utils/textUtils';
+import BlockedSendersModal from '../components/BlockedSendersModal';
 
 const CATEGORY_OPTIONS = [
   { value: 'seller', label: 'Vehicle Seller (§3)' },
@@ -1262,84 +1263,18 @@ export default function TodayInquiries() {
       )}
 
       {/* Sender Blocker & Strato Spam Sync Modal */}
-      {showBlockerModal && (
-        <div className="modal-overlay" onClick={() => setShowBlockerModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, padding: 24 }}>
-            <h3 style={{ marginTop: 0, marginBottom: 6 }}>🚫 Blocked Senders &amp; Strato Spam Sync</h3>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 0, marginBottom: 14 }}>
-              Add any email address (<code>promo@site.de</code>) or full domain (<code>site.de</code>). All existing and future emails from that sender will go directly into <strong>Suspected Spam</strong> (and optionally move to your <strong>Strato Spam</strong> folder).
-            </p>
-            <form
-              onSubmit={e => {
-                e.preventDefault();
-                handleBlockSender(newBlockPattern, newBlockSyncStrato);
-              }}
-              style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}
-            >
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="input"
-                  value={newBlockPattern}
-                  onChange={e => setNewBlockPattern(e.target.value)}
-                  placeholder="e.g. newsletter@domain.de or domain.de"
-                  style={{ flex: 1 }}
-                />
-                <button type="submit" className="btn btn-primary btn-sm" disabled={blockingBusy}>
-                  {blockingBusy ? 'Blocking…' : 'Block'}
-                </button>
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={newBlockSyncStrato}
-                  onChange={e => setNewBlockSyncStrato(e.target.checked)}
-                />
-                <span>Also move existing &amp; future emails to <strong>Strato Webmail Spam</strong> folder</span>
-              </label>
-            </form>
-
-            <div style={{ maxHeight: 240, overflowY: 'auto', borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-              {blockedRules.length === 0 ? (
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '8px 0' }}>
-                  No custom blocked senders yet.
-                </div>
-              ) : (
-                blockedRules.map(rule => (
-                  <div
-                    key={rule.pattern}
-                    style={{
-                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                      padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: '0.82rem',
-                    }}
-                  >
-                    <div>
-                      <strong>{rule.pattern}</strong>
-                      {rule.sync_to_strato !== false && (
-                        <span style={{ marginLeft: 8, fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                          → Strato Spam
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => handleUnblockSender(rule.pattern)}
-                    >
-                      Unblock
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowBlockerModal(false)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <BlockedSendersModal
+        open={showBlockerModal}
+        onClose={() => setShowBlockerModal(false)}
+        blockedRules={blockedRules}
+        pattern={newBlockPattern}
+        onPatternChange={setNewBlockPattern}
+        syncStrato={newBlockSyncStrato}
+        onSyncStratoChange={setNewBlockSyncStrato}
+        busy={blockingBusy}
+        onBlock={handleBlockSender}
+        onUnblock={handleUnblockSender}
+      />
 
       {/* §10 Working Hours & Bavarian Holidays Configuration Modal */}
       {showHoursModal && (
