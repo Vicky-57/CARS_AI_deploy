@@ -832,20 +832,32 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
             from app.services import email_triage_store as tstore
             from app.services.email_triage_service import triage
 
-            # Fast pre-filter: inspect lightweight headers of the latest 60 messages first
+            # Batch-load already triaged Message-IDs in 1 single Supabase query (instead of 150 separate queries!)
+            known_mids = tstore.seen_messages_set(limit=1000)
+
+            # Fast pre-filter: inspect lightweight headers of the latest 60 messages in 1 batch IMAP fetch
             candidate_ids = []
-            for msg_id in all_ids[-150:]:
+            recent_slice = all_ids[-60:]
+            if recent_slice:
                 try:
-                    _, hdr_data = mail.fetch(msg_id, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])")
-                    if not hdr_data or not hdr_data[0] or not isinstance(hdr_data[0], tuple):
-                        continue
-                    hdr_msg = email_lib.message_from_bytes(hdr_data[0][1])
-                    mid_check = _decode_header(hdr_msg.get("Message-ID", "")).strip() or f"<no-id-{msg_id.decode()}>"
-                    if tstore.seen_message(mid_check):
-                        continue
-                    candidate_ids.append(msg_id)
+                    batch_seq = b",".join(recent_slice)
+                    _, batch_hdrs = mail.fetch(batch_seq, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])")
+                    seen_in_batch = {}
+                    for item in (batch_hdrs or []):
+                        if not item or not isinstance(item, tuple) or len(item) < 2:
+                            continue
+                        seq_prefix = item[0].split(b" ", 1)[0]
+                        hdr_msg = email_lib.message_from_bytes(item[1])
+                        mid_check = _decode_header(hdr_msg.get("Message-ID", "")).strip() or f"<no-id-{seq_prefix.decode(errors='ignore')}>"
+                        seen_in_batch[seq_prefix] = mid_check
+                    for msg_id in recent_slice:
+                        mid_val = seen_in_batch.get(msg_id)
+                        if mid_val and (mid_val in known_mids or tstore.seen_message(mid_val)):
+                            continue
+                        candidate_ids.append(msg_id)
                 except Exception:
-                    candidate_ids.append(msg_id)
+                    for msg_id in recent_slice:
+                        candidate_ids.append(msg_id)
 
             logger.info(f"{len(candidate_ids)} new untriaged email(s) to process")
 
@@ -1229,9 +1241,10 @@ async def poll_outlook_inbound_emails() -> List[Dict]:
     except Exception as e:
         logger.error(f"IMAP poll error: {e}")
 
-    # Also sync recent Sent Items from Strato into communications (read-only)
+    # Also sync recent Sent Items from Strato into communications in a worker thread (never block FastAPI event loop!)
     try:
-        sent_added = sync_strato_sent_emails(limit=40)
+        import asyncio
+        sent_added = await asyncio.to_thread(sync_strato_sent_emails, 40)
         if sent_added:
             logger.info(f"Synced {sent_added} Strato Sent email(s) into communications")
     except Exception as se:
@@ -1267,8 +1280,24 @@ def sync_strato_sent_emails(limit: int = 60) -> int:
         .execute()
         .data or []
     )
+    def _utc_minute_key(raw_ts) -> str:
+        """Normalize any ISO timestamp or datetime to UTC YYYY-MM-DDTHH:MM so +01:00 CET matches +00:00 UTC in DB."""
+        if isinstance(raw_ts, datetime):
+            dt_obj = raw_ts if raw_ts.tzinfo else raw_ts.replace(tzinfo=timezone.utc)
+            return dt_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+        s = str(raw_ts or "").strip()
+        if not s:
+            return ""
+        try:
+            dt_obj = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if not dt_obj.tzinfo:
+                dt_obj = dt_obj.replace(tzinfo=timezone.utc)
+            return dt_obj.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M")
+        except Exception:
+            return s[:16]
+
     existing_keys = {
-        f"{(r.get('sender_contact') or '').lower().strip()}::{(r.get('subject') or '').lower().strip()}::{str(r.get('timestamp') or '')[:16]}"
+        f"{(r.get('sender_contact') or '').lower().strip()}::{(r.get('subject') or '').lower().strip()}::{_utc_minute_key(r.get('timestamp'))}"
         for r in existing_rows
     }
 
@@ -1294,8 +1323,10 @@ def sync_strato_sent_emails(limit: int = 60) -> int:
                 to_email = to_raw.split("<")[-1].replace(">", "").strip() if "<" in to_raw else to_raw.strip()
                 to_name = to_raw.split("<")[0].strip().strip('"') if "<" in to_raw else to_email
                 subject = _decode_header(hmsg.get("Subject", "")) or "(No Subject)"
-                ts_iso = email_date.isoformat()
-                dedupe_k = f"{to_email.lower().strip()}::{subject.lower().strip()}::{ts_iso[:16]}"
+                if not email_date.tzinfo:
+                    email_date = email_date.replace(tzinfo=timezone.utc)
+                ts_iso = email_date.astimezone(timezone.utc).isoformat()
+                dedupe_k = f"{to_email.lower().strip()}::{subject.lower().strip()}::{_utc_minute_key(email_date)}"
                 if dedupe_k in existing_keys:
                     continue
                 existing_keys.add(dedupe_k)

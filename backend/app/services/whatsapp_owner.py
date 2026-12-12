@@ -57,7 +57,7 @@ HELP_TEXT = (
     "• `reminders` • `done <id>` — follow-up reminders & completion sync\n"
     "• `convert <lead>` • `stage <client> <stage>`\n"
     "• `cancel meeting` • `reschedule`\n"
-    "• 🎤 Voice: _\"What are today's meetings?\"_ • _\"Termin mit Müller am Freitag um 15 Uhr\"_"
+    "• 🎤 Voice: _\"Today's meetings?\"_ • _\"Termin mit Müller Fr 15 Uhr\"_"
 )
 
 OWNER_CMDS = {
@@ -104,8 +104,36 @@ def is_explicit_exit(text: Optional[str]) -> bool:
     low = _clean_token(text)
     return low in (
         "reset", "/reset", "cancel", "/cancel", "abort", "stop", "abbrechen",
-        "help", "/help", "summary", "leads", "deals", "meetings",
+        "help", "/help", "hilfe", "summary", "leads", "deals", "meetings", "termine",
+        "schedule", "today", "heute", "mail", "b2b", "reminders", "docs", "customer",
+        "upload", "scan", "reschedule", "cancel meeting",
     )
+
+
+_NEW_VOICE_CMD_RE = re.compile(
+    r"\b(schedule|book|arrange|what are|what is|show me|do i have|meetings|appointments|"
+    r"plane|planen|vereinbar|buche|was sind|welche termine|meine termine|termin mit|meeting with)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def is_wizard_step_reply(session: Optional[Dict], transcript: str) -> bool:
+    """
+    Return True ONLY when a spoken transcript looks like an answer to the active wizard step
+    (e.g. '1', 'Yes', 'Online', or a short customer name), and False when the founder is clearly
+    speaking a brand-new full voice command (e.g. 'Schedule a meeting with Prisha today at 3pm').
+    """
+    if not session:
+        return False
+    clean = _clean_token(transcript)
+    if not clean:
+        return False
+    if is_explicit_exit(clean):
+        return True
+    if _NEW_VOICE_CMD_RE.search(clean):
+        return False
+    words = clean.split()
+    return len(words) <= 5
 
 
 # ─── Formatting Helpers (shared clean outputs) ────────────────────────────
@@ -339,6 +367,18 @@ async def _dispatch_command(phone: str, cmd: str, arg: str, raw_text: str) -> No
 
     if cmd == "reset":
         store.delete_session(phone)
+        existing_lead = store.find_lead_by_phone(phone)
+        if existing_lead and existing_lead.get("id"):
+            store.save_communication({
+                "lead_id": existing_lead["id"],
+                "channel": "WHATSAPP",
+                "sender_name": "System",
+                "sender_contact": phone,
+                "subject": "WhatsApp Session Reset",
+                "body": "🔄 Session reset — new conversation flow started",
+                "is_inbound": False,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
         await send_message(phone, "🔄 Session reset. Send a customer message (e.g. 'Hallo, ich möchte ein Auto kaufen') to test qualification, or `help` for commands.")
         return
     if cmd in ("help", "hilfe", "?"):
@@ -967,10 +1007,18 @@ async def handle_voice_intent(phone: str, intent_data: Dict) -> None:
 
 # ─── Meetings: Schedule / List / Cancel / Reschedule ─────────────────────
 
+_SEARCH_STOPWORDS = {
+    "online", "offline", "onsite", "today", "tomorrow", "heute", "morgen", "übermorgen",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag",
+    "meeting", "meetings", "termin", "termine", "schedule", "uhr", "am", "pm", "office", "büro",
+}
+
+
 def _search_customers_fuzzy(query: str, limit: int = 8) -> List[Dict]:
     """Search CRM customers with honorific stripping and German umlaut equivalence (e.g. Müller + Mueller)."""
     q = voice_intent.clean_customer_query(query) or (query or "").strip()
-    if not q:
+    if not q or q.lower() in _SEARCH_STOPWORDS:
         return []
 
     ascii_q = (
@@ -1000,7 +1048,8 @@ def _search_customers_fuzzy(query: str, limit: int = 8) -> List[Dict]:
         return merged[:limit]
 
     parts = q.split()
-    if len(parts) > 1 and len(parts[-1]) >= 3:
+    # Only fall back to surname token for realistic 2-4 word person names (never full sentences or stopwords like 'online')
+    if 1 < len(parts) <= 4 and len(parts[-1]) >= 3 and parts[-1].lower() not in _SEARCH_STOPWORDS:
         return _search_customers_fuzzy(parts[-1], limit=limit)
     return []
 

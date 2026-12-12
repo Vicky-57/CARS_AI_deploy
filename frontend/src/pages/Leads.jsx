@@ -34,6 +34,10 @@ function timeAgo(iso) {
   try { return formatDistanceToNow(new Date(iso), { addSuffix: true }); } catch { return ''; }
 }
 
+function getLeadLatestTimestamp(lead) {
+  return lead?.founder_alerted_at || lead?.updated_at || lead?.created_at || null;
+}
+
 function DropdownMenu({ icon: Icon, label, children, align = 'left' }) {
   const [open, setOpen] = useState(false);
 
@@ -344,17 +348,17 @@ export default function Leads() {
     return true;
   });
 
-  // Sorting — Hot first by default, then by date
+  // Sorting — Hot first by default, then by latest activity / qualification timestamp
   const LABEL_ORDER = { hot: 0, warm: 1, cold: 2, '': 3 };
   filtered.sort((a, b) => {
+    const tA = new Date(getLeadLatestTimestamp(a) || 0).getTime();
+    const tB = new Date(getLeadLatestTimestamp(b) || 0).getTime();
     if (sortOrder === 'label') {
       const lA = LABEL_ORDER[(a.label || a.lead_label || '').toLowerCase()] ?? 3;
       const lB = LABEL_ORDER[(b.label || b.lead_label || '').toLowerCase()] ?? 3;
       if (lA !== lB) return lA - lB;
-      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+      return tB - tA;
     }
-    const tA = new Date(a.created_at || 0).getTime();
-    const tB = new Date(b.created_at || 0).getTime();
     return sortOrder === 'newest' ? tB - tA : tA - tB;
   });
 
@@ -588,6 +592,7 @@ export default function Leads() {
                   <tbody>
                     {paginated.map(lead => {
                       const isSpam = lead.status === 'SPAM';
+                      const isCombined = /SELL_AND_SOURCE|Combined vehicle sale/i.test(`${lead.notes || ''} ${lead.label_reason || ''}`);
                       const isSell = (lead.intent || '').toUpperCase().includes('SELL');
                       const vehicle = getLeadVehicleDisplay(lead);
                       const selected = selectedLead?.id === lead.id;
@@ -699,6 +704,8 @@ export default function Leads() {
                           <td className="hide-on-mobile">
                             {isSpam ? (
                               <span className="badge badge-red">Spam</span>
+                            ) : isCombined ? (
+                              <span className="badge badge-blue" title="Combined Sell + Source (§6)">Sell + Buy</span>
                             ) : isSell ? (
                               <span className="badge badge-green">Sell Side</span>
                             ) : (
@@ -731,9 +738,13 @@ export default function Leads() {
                             {sourceBadge}
                           </td>
 
-                          {/* Time */}
-                          <td className="hide-on-mobile" style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                            {timeAgo(lead.created_at)}
+                          {/* Time (latest qualification / message activity) */}
+                          <td
+                            className="hide-on-mobile"
+                            style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}
+                            title={lead.created_at ? `First created ${timeAgo(lead.created_at)}` : ''}
+                          >
+                            {timeAgo(getLeadLatestTimestamp(lead))}
                           </td>
 
                           {/* Actions */}

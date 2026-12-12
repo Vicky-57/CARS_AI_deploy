@@ -808,6 +808,93 @@ def test_non_owner_voice_never_triggers_voice_actions_and_errors_are_friendly():
         handler.download_media, handler.transcribe_voice = orig_dl, orig_tr
 
 
+def test_new_voice_command_overrides_unfinished_wizard_and_never_matches_online_stopword():
+    from app.services import voice_intent_service as vis
+
+    reset()
+    day = _next_mon_to_sat()
+    now_b = datetime.now(ms.BERLIN_TZ)
+
+    # Seed both immo.mauritz@t-online.de (contains 'online') and Prisha Patel
+    store._mem_leads["l_immo"] = {
+        "id": "l_immo", "name": "immo.mauritz@t-online.de", "email": "immo.mauritz@t-online.de",
+        "intent": "SELL_INTENT", "target_vehicle": "Fiat 500C Riva",
+    }
+    store._mem_leads["l_prisha"] = {
+        "id": "l_prisha", "name": "Prisha Patel", "phone": "919265299636",
+        "intent": "BUY_INTENT", "target_vehicle": "Vehicle TBD",
+    }
+
+    # 1. Start an unfinished text schedule wizard so owner_schedule session is active
+    run(handler.handle_message(text_msg(OWNER, "schedule", "wiz_start")))
+    assert store.get_session(OWNER)["mode"] == "owner_schedule"
+
+    # 2. Without finishing or cancelling, send a brand-new full voice command
+    orig_dl, orig_tr, orig_parse = handler.download_media, handler.transcribe_voice, vis.parse_voice_command
+
+    async def fake_dl(_):
+        return b"OggS", "audio/ogg"
+
+    async def fake_tr(data, mime):
+        return {
+            "text": f"Schedule a meeting with Prisha Patel on {day.isoformat()} at 3am online.",
+            "language": "en",
+            "duration": 3.5,
+        }
+
+    async def fake_parse(transcript, now_berlin=None, detected_lang=None):
+        return vis.validate_voice_intent(
+            {
+                "intent": "schedule_meeting",
+                "customer_query": "Prisha Patel",
+                "date": day.isoformat(),
+                "time": "03:00",  # Whisper mishearing "3pm" as "3am" -> normalized to 15:00
+                "format": "online",
+                "confidence": 0.96,
+                "language": "en",
+            },
+            now_b,
+            transcript=transcript,
+            detected_lang=detected_lang,
+        )
+
+    handler.download_media, handler.transcribe_voice, vis.parse_voice_command = fake_dl, fake_tr, fake_parse
+    try:
+        run(handler.handle_message(audio_msg(OWNER, "V_OVERRIDE", "wiz_override_1")))
+        reply_body = body_of(sent_to(OWNER)[-1])
+        assert "Confirm Meeting" in reply_body
+        assert "Prisha Patel" in reply_body
+        assert "immo.mauritz@t-online.de" not in reply_body
+        assert "15:00 - 16:00" in reply_body
+        assert "Online" in reply_body
+    finally:
+        handler.download_media, handler.transcribe_voice, vis.parse_voice_command = orig_dl, orig_tr, orig_parse
+
+
+def test_whatsapp_to_and_fro_messages_and_reset_flow_boundaries_are_saved():
+    reset()
+    # Flow 1: Advertised vehicle inquiry (1-step HOT)
+    run(handler.handle_message(text_msg(OWNER, "Hello, is the advertised BMW M4 vehicle still available?", "tf_1"), "Founder"))
+    run(handler.handle_message(text_msg(OWNER, "Viewing Monday afternoon, call after 2pm", "tf_2"), "Founder"))
+
+    # Reset -> writes explicit flow reset boundary
+    run(handler.handle_message(text_msg(OWNER, "reset", "tf_reset"), "Founder"))
+
+    # Flow 2: Combined Sell + Source (2-step HOT)
+    run(handler.handle_message(text_msg(OWNER, "Hello, I want to sell my car and buy a replacement vehicle", "tf_3"), "Founder"))
+    run(handler.handle_message(text_msg(OWNER, "2020 Audi A6 -> Porsche Cayenne", "tf_4"), "Founder"))
+    run(handler.handle_message(text_msg(OWNER, "Sell first within 3 weeks, call at 11am", "tf_5"), "Founder"))
+
+    lead = store.find_lead_by_phone(OWNER)
+    lead_comms = [c for c in store._mem_comms if c.get("lead_id") == lead["id"]]
+    subjects = [c.get("subject") for c in lead_comms]
+
+    assert "WhatsApp Session Reset" in subjects
+    assert subjects.count("WhatsApp Qualification Completed") == 2
+    assert sum(1 for c in lead_comms if c.get("is_inbound")) == 5
+    assert sum(1 for c in lead_comms if c.get("subject") == "Outbound WhatsApp Bot Reply") == 5
+
+
 # ─── Transport security ───────────────────────────────────────────────────
 
 def test_signature_verification():

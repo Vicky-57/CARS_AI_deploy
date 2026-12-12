@@ -5,6 +5,7 @@ Whisper Audio Transcription Service using local faster-whisper.
 Includes thread-safe lazy/startup loading, DE/EN auto-detection, VAD
 silence filtering, automotive/CRM domain vocabulary prompt, and size/duration caps.
 """
+import gc
 import logging
 import os
 import tempfile
@@ -19,14 +20,6 @@ logger = logging.getLogger("whisper_service")
 _model = None
 _model_lock = threading.Lock()
 
-DOMAIN_INITIAL_PROMPT = (
-    "CAR-AGENTS Terminplanung und CRM. "
-    "Termine heute, morgen, übermorgen, diese Woche, Montag, Dienstag, Mittwoch, Donnerstag, Freitag, Samstag. "
-    "Termin vereinbaren, Besichtigung, Probefahrt, Kaufvertrag, Fahrzeugschein, TÜV, Vor Ort, Online, "
-    "Herr, Frau, Müller, Schmidt, Schneider, Fischer, Weber, Wagner, Becker, Hoffmann. "
-    "Schedule a meeting, today's meetings, tomorrow, customer, online, onsite."
-)
-
 
 class VoiceNoteLimitError(ValueError):
     """Raised when an incoming voice note exceeds configured size or duration limits."""
@@ -39,7 +32,11 @@ class VoiceNoteLimitError(ValueError):
 
 
 def get_model():
-    """Thread-safe singleton loader for local faster-whisper model."""
+    """
+    Thread-safe singleton loader for local faster-whisper model.
+    Caps cpu_threads=2 & num_workers=1 so CTranslate2 does not allocate
+    16-32 per-core thread buffers on shared cloud hosts (saves >150 MB RAM on Render 512 MB).
+    """
     global _model
     if _model is None:
         with _model_lock:
@@ -47,8 +44,14 @@ def get_model():
                 from faster_whisper import WhisperModel
 
                 t0 = time.monotonic()
-                logger.info("Loading local Whisper model '%s' (cpu, int8)...", settings.WHISPER_MODEL_SIZE)
-                _model = WhisperModel(settings.WHISPER_MODEL_SIZE, device="cpu", compute_type="int8")
+                logger.info("Loading local Whisper model '%s' (cpu, int8, threads=2)...", settings.WHISPER_MODEL_SIZE)
+                _model = WhisperModel(
+                    settings.WHISPER_MODEL_SIZE,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=2,
+                    num_workers=1,
+                )
                 logger.info("Whisper model '%s' loaded in %.2fs.", settings.WHISPER_MODEL_SIZE, time.monotonic() - t0)
     return _model
 
@@ -74,18 +77,18 @@ def transcribe_file_detailed(
 ) -> Dict:
     """
     Transcribe an audio file using local faster-whisper.
+    Uses greedy decoding (beam_size=1) and vad_filter=False to avoid loading
+    onnxruntime (~110 MB RAM) and prevent clipping opening syllables on short WhatsApp PTT clips.
     Returns {"text": str, "language": str, "duration": float, "latency_ms": int}.
-    Raises VoiceNoteLimitError if audio duration exceeds `max_duration_sec`.
     """
     t0 = time.monotonic()
     model = get_model()
     segments, info = model.transcribe(
         file_path,
-        beam_size=5,
+        beam_size=1,
         language=language,
         temperature=0.0,
-        vad_filter=True,
-        initial_prompt=DOMAIN_INITIAL_PROMPT,
+        vad_filter=False,
     )
     duration = float(getattr(info, "duration", 0.0) or 0.0)
     limit_sec = settings.WHISPER_MAX_DURATION_SEC if max_duration_sec is None else max_duration_sec
@@ -95,6 +98,7 @@ def transcribe_file_detailed(
     text = " ".join(seg.text for seg in segments).strip()
     detected_lang = (getattr(info, "language", None) or language or "de").lower()
     latency_ms = int((time.monotonic() - t0) * 1000)
+    gc.collect()
     logger.info(
         "Whisper transcribed %.1fs audio in %dms (lang=%s): %s",
         duration,

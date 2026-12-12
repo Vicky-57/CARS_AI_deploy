@@ -58,24 +58,51 @@ def already_processed(message_id: Optional[str]) -> bool:
 
 # ─── Sessions (qualification state per phone) ─────────────────────────────
 
+SESSION_TTL_SECONDS = 1800  # Auto-expire abandoned wizards / qualification tests after 30 minutes
+
+
+def _is_expired(state: Optional[Dict]) -> bool:
+    if not isinstance(state, dict):
+        return False
+    ts = state.get("_ts")
+    if not ts:
+        return False
+    try:
+        import time as _time
+        return (_time.time() - float(ts)) > SESSION_TTL_SECONDS
+    except Exception:
+        return False
+
+
 def get_session(phone: str) -> Optional[Dict]:
+    state: Optional[Dict] = None
     if not MEMORY:
         try:
             res = _sb().table("whatsapp_sessions").select("state").eq("phone", phone).limit(1).execute()
             if res.data:
-                return res.data[0]["state"]
-            return _mem_sessions.get(phone)
+                state = res.data[0]["state"]
+            else:
+                state = _mem_sessions.get(phone)
         except Exception as e:
             logger.warning(f"whatsapp_sessions unavailable, using memory: {str(e)[:80]}")
-    return _mem_sessions.get(phone)
+            state = _mem_sessions.get(phone)
+    else:
+        state = _mem_sessions.get(phone)
+
+    if state is not None and _is_expired(state):
+        delete_session(phone)
+        return None
+    return state
 
 
 def save_session(phone: str, state: Dict) -> None:
-    _mem_sessions[phone] = state
+    import time as _time
+    stamped = {**state, "_ts": _time.time()}
+    _mem_sessions[phone] = stamped
     if MEMORY:
         return
     try:
-        _sb().table("whatsapp_sessions").upsert({"phone": phone, "state": state, "updated_at": _now()}).execute()
+        _sb().table("whatsapp_sessions").upsert({"phone": phone, "state": stamped, "updated_at": _now()}).execute()
     except Exception as e:
         logger.warning(f"whatsapp_sessions write failed (memory only): {str(e)[:80]}")
 

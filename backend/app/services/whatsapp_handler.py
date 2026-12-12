@@ -215,18 +215,22 @@ async def handle_message(msg: Dict, profile_name: Optional[str] = None) -> None:
             transcript = voice_res["text"]
             detected_lang = voice_res["language"]
 
-            # Inside an active multi-step founder wizard -> echo transcript and feed answer to step handler
-            if in_owner_wizard:
+            # Inside an active multi-step founder wizard:
+            # - If it's a short step reply ('Yes', '1', 'Online'), feed it to the active wizard.
+            # - If the founder spoke a brand-new voice command ('Schedule a meeting with...'),
+            #   auto-clear the abandoned wizard and execute the new voice command cleanly!
+            if in_owner_wizard and owner.is_wizard_step_reply(session, transcript):
                 heard_lbl = "Verstanden" if detected_lang.startswith("de") else "I heard"
                 await send_message(phone, f'🎤 {heard_lbl}: _"{transcript}"_')
                 if owner.is_explicit_exit(transcript):
                     store.delete_session(phone)
-                    await send_message(phone, "❌ Cancelled.")
-                    return
+                    if owner._clean_token(transcript) in ("cancel", "/cancel", "abort", "stop", "abbrechen"):
+                        await send_message(phone, "❌ Cancelled.")
+                        return
                 await owner.handle_owner(phone, inp, transcript)
                 return
 
-            if mode == "owner_help":
+            if session is not None and mode.startswith("owner_"):
                 store.delete_session(phone)
             await owner.handle_owner_voice(phone, transcript, detected_lang=detected_lang)
             return
@@ -246,7 +250,7 @@ async def handle_message(msg: Dict, profile_name: Optional[str] = None) -> None:
 
         # 3. Starting a new qualification test from founder phone
         if not owner.is_owner_command(text) and not btn_id and (
-            flow.detect_intent(text) in ("BUY", "SELL")
+            flow.detect_intent(text) in ("BUY", "SELL", "SELL_AND_SOURCE", "ADVERTISED_BUYER")
             or text.lower() in ("hi", "hallo", "hello", "test")
         ):
             if mode.startswith("owner_"):
@@ -304,10 +308,34 @@ async def notify_owner(text: str) -> None:
         await send_whatsapp_message(p, text)
 
 
+def _format_bot_reply_for_log(text: str, buttons: Optional[List] = None) -> str:
+    """Format an outbound bot reply (including any interactive options) for the CRM chat timeline."""
+    if not buttons:
+        return text or ""
+    lines = []
+    for i, btn in enumerate(buttons, 1):
+        title = btn[1] if len(btn) > 1 else str(btn[0])
+        desc = btn[2] if len(btn) > 2 else ""
+        lines.append(f"{i}. {title}" + (f" — {desc}" if desc else ""))
+    return f"{text}\n\n" + "\n".join(lines) + f"\n\n(Reply with 1-{len(buttons)})"
+
+
+def _intent_to_db_col(intent: Optional[str]) -> str:
+    up = (intent or "").upper()
+    if up in ("SELL", "SELL_AND_SOURCE"):
+        return "SELL_INTENT"
+    if up in ("BUY", "ADVERTISED_BUYER"):
+        return "BUY_INTENT"
+    return "UNKNOWN"
+
+
 # ─── Customer side ────────────────────────────────────────────────────────
 
 async def handle_customer(phone: str, name: str, inp: Dict) -> None:
+    from datetime import datetime, timedelta, timezone
+
     lead = store.find_lead_by_phone(phone)
+    had_existing_lead = lead is not None
     state = store.get_session(phone)
     # Ignore any owner_* session if starting/continuing customer flow
     if state is not None and state.get("mode", "qualify") != "qualify":
@@ -323,21 +351,23 @@ async def handle_customer(phone: str, name: str, inp: Dict) -> None:
             "name": name,
             "phone": phone,
             "channel": "WHATSAPP",
-            "intent": f"{state['intent']}_INTENT" if state["intent"] in ("BUY", "SELL") else "UNKNOWN",
+            "intent": _intent_to_db_col(state.get("intent")),
             "status": "NEW",
             "message": inp["text"] or f"[{inp['type']}]",
         })
     lead_id = lead.get("id")
     name = lead.get("name") or name
 
+    t_in = datetime.now(timezone.utc)
     store.save_communication({
         "lead_id": lead_id,
         "channel": "WHATSAPP",
         "sender_name": name,
         "sender_contact": phone,
-        "subject": "Inbound WhatsApp Message",
+        "subject": "Inbound WhatsApp Message (New Flow)" if (first_contact and had_existing_lead) else "Inbound WhatsApp Message",
         "body": inp["text"] or f"[{inp['type']}]",
         "is_inbound": True,
+        "timestamp": t_in.isoformat(),
     })
 
     # Customer already qualified: store uploaded documents (no OCR) & notify founder cleanly.
@@ -364,13 +394,23 @@ async def handle_customer(phone: str, name: str, inp: Dict) -> None:
     else:
         state, reply = flow.handle_input(state, inp["reply_id"], inp["text"])
 
-    if state.get("done"):
-        await _on_qualified(lead_id, name, phone, state)
-
     state.setdefault("mode", "qualify")
     store.save_session(phone, state)
     if reply:
         await send_message(phone, reply["text"], reply.get("buttons"))
+        store.save_communication({
+            "lead_id": lead_id,
+            "channel": "WHATSAPP",
+            "sender_name": "CAR-AGENTS Bot",
+            "sender_contact": phone,
+            "subject": "Outbound WhatsApp Bot Reply",
+            "body": _format_bot_reply_for_log(reply["text"], reply.get("buttons")),
+            "is_inbound": False,
+            "timestamp": (datetime.now(timezone.utc) + timedelta(milliseconds=5)).isoformat(),
+        })
+
+    if state.get("done"):
+        await _on_qualified(lead_id, name, phone, state)
 
 
 def _ack_document(lang: str, specs: Dict) -> str:
@@ -379,13 +419,14 @@ def _ack_document(lang: str, specs: Dict) -> str:
 
 
 async def _on_qualified(lead_id: str, name: str, phone: str, state: Dict) -> None:
-    from datetime import datetime, timezone
-    now_iso = datetime.now(timezone.utc).isoformat()
+    from datetime import datetime, timedelta, timezone
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
     summ = flow.summary(state)
     lbl = (state.get("label") or "COLD").capitalize()
     reason = flow.label_reason(state)
     qa = flow.qualification_qa(state)
-    intent_col = f"{state['intent']}_INTENT" if state.get("intent") in ("BUY", "SELL") else "UNKNOWN"
+    intent_col = _intent_to_db_col(state.get("intent"))
     store.update_lead(
         lead_id,
         {
@@ -403,10 +444,34 @@ async def _on_qualified(lead_id: str, name: str, phone: str, state: Dict) -> Non
             "founder_alerted_at": now_iso,
         },
     )
+    store.save_communication({
+        "lead_id": lead_id,
+        "channel": "WHATSAPP",
+        "sender_name": "CAR-AGENTS Qualification",
+        "sender_contact": phone,
+        "subject": "WhatsApp Qualification Completed",
+        "body": summ,
+        "is_inbound": False,
+        "timestamp": (now_dt + timedelta(milliseconds=10)).isoformat(),
+    })
     await notify_owner(f"{summ}\n👤 {name}\n📞 +{phone}")
 
 
 async def _after_done(phone: str, name: str, lead_id: Optional[str], inp: Dict, lang: str = "de") -> None:
+    from datetime import datetime, timedelta, timezone
+
+    def _log_out(body_txt: str) -> None:
+        store.save_communication({
+            "lead_id": lead_id,
+            "channel": "WHATSAPP",
+            "sender_name": "CAR-AGENTS Bot",
+            "sender_contact": phone,
+            "subject": "Outbound WhatsApp Bot Reply",
+            "body": body_txt,
+            "is_inbound": False,
+            "timestamp": (datetime.now(timezone.utc) + timedelta(milliseconds=5)).isoformat(),
+        })
+
     if inp["type"] in ("image", "document") and inp.get("media_id"):
         media = await download_media(inp["media_id"])
         if media:
@@ -421,11 +486,13 @@ async def _after_done(phone: str, name: str, lead_id: Optional[str], inp: Dict, 
             )
             ack = "Vielen Dank! Wir haben Ihr Dokument sicher gespeichert." if lang == "de" else "Thank you! We safely stored your document."
             await send_message(phone, ack)
+            _log_out(ack)
             link_line = f"\n🔗 {row['file_url']}" if row.get("file_url") else ""
             await notify_owner(f"📎 Document uploaded by {name} (+{phone}): {row.get('filename')}{link_line}")
             return
         ack = "Danke! Wir haben Ihre Datei erhalten." if lang == "de" else "Thanks! We received your file."
         await send_message(phone, ack)
+        _log_out(ack)
         await notify_owner(f"📎 {name} (+{phone}) sent a {inp['type']}.")
         return
 
@@ -435,4 +502,5 @@ async def _after_done(phone: str, name: str, lead_id: Optional[str], inp: Dict, 
         else "Thank you for your message! Our team received it and will get back to you personally shortly."
     )
     await send_message(phone, ack)
+    _log_out(ack)
     await notify_owner(f"💬 {name} (+{phone}): {inp['text'] or '[' + inp['type'] + ']'}")

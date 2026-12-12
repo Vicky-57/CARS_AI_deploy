@@ -62,6 +62,29 @@ def seen_message(message_id: Optional[str]) -> bool:
         return False
 
 
+def seen_messages_set(limit: int = 800) -> set:
+    """Batch fetch recent triaged Message-IDs in 1 query instead of N per-message HTTP queries."""
+    seen = {r.get("message_id") for r in _mem_triage if r.get("message_id")}
+    if _use_memory():
+        return seen
+    try:
+        rows = (
+            _sb().table("email_triage")
+            .select("message_id")
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+            .data or []
+        )
+        for r in rows:
+            mid = r.get("message_id")
+            if mid:
+                seen.add(mid)
+    except Exception as e:
+        _warn_once(e)
+    return seen
+
+
 def log_decision(rec: Dict) -> Dict:
     """Insert or upsert an inquiry decision row; always returns stored row with id."""
     row = {**rec, "id": rec.get("id") or str(uuid.uuid4()), "created_at": rec.get("created_at") or _now()}

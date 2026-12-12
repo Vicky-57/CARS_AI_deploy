@@ -13,9 +13,18 @@ Features:
   ✅ Strato Inbound Email IMAP Listener (W1)
   ✅ APScheduler Automated Daily Briefings & Inactivity Checks (W5, W6)
 """
+import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 from app.api.v1.router import api_router
 from app.services.scheduler_service import start_scheduler, stop_scheduler
 from app.services.whisper_service import preload_model_background

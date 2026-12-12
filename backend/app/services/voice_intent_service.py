@@ -25,6 +25,7 @@ logger = logging.getLogger("voice_intent_service")
 BERLIN_TZ = ZoneInfo("Europe/Berlin")
 CONFIDENCE_THRESHOLD = 0.60
 VALID_INTENTS = {"list_meetings", "schedule_meeting", "unknown"}
+VOICE_INTENT_MODEL = "claude-haiku-4-5"
 
 _HONORIFIC_RE = re.compile(
     r"^(?:herrn|herr|frau|dr\.?|prof\.?|mr\.?|mrs\.?|ms\.?|kunde|kunden|customer|client)\s+",
@@ -114,19 +115,17 @@ def normalize_business_time(raw_time: Optional[str], transcript: str = "") -> Op
     if not raw_time or not isinstance(raw_time, str):
         return None
     s = raw_time.strip().lower()
-    is_pm = bool(re.search(r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:pm|p\.m\.)\b|\b(?:nachmittags|abends)\b)", s))
-    is_am = bool(re.search(r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|a\.m\.)\b|\b(?:morgens|vormittags)\b)", s))
     t_low = (transcript or "").lower()
-    if not is_am and re.search(
-        r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|a\.m\.)\b|\b(?:morgens|vormittags|in the morning)\b)",
-        t_low,
-    ):
-        is_am = True
-    if not is_pm and re.search(
-        r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:pm|p\.m\.)\b|\b(?:nachmittags|abends|in the afternoon)\b)",
-        t_low,
-    ):
-        is_pm = True
+    is_pm = bool(
+        re.search(r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:pm|p\.m\.)\b|\b(?:nachmittags|abends|in the afternoon)\b)", s)
+        or re.search(r"(?:\b\d{1,2}(?:[:.]\d{2})?\s*(?:pm|p\.m\.)\b|\b(?:nachmittags|abends|in the afternoon)\b)", t_low)
+    )
+    # Only treat 1..6 as literal middle-of-the-night AM if user explicitly said "in the morning"/"morgens"/"nachts";
+    # Whisper frequently mishears spoken "3pm" as "3am", and CAR-AGENTS working hours are strictly 09:00-18:00.
+    explicit_early_morning = bool(re.search(r"\b(morgens|vormittags|nachts|in the morning|at night)\b", f"{s} {t_low}"))
+    is_am = bool(
+        re.search(r"\b\d{1,2}(?:[:.]\d{2})?\s*(?:am|a\.m\.)\b", f"{s} {t_low}")
+    ) or explicit_early_morning
 
     m = re.search(r"\b(\d{1,2})(?:[:.](\d{2}))?\b", s)
     if not m:
@@ -140,8 +139,8 @@ def normalize_business_time(raw_time: Optional[str], transcript: str = "") -> Op
         hour += 12
     elif is_am and hour == 12:
         hour = 0
-    elif not is_am and 1 <= hour <= 6:
-        # CAR-AGENTS working hours are 09:00-18:00: spoken "um 3" / "at 3" means 15:00
+    elif 1 <= hour <= 6 and not explicit_early_morning:
+        # Working hours are 09:00-18:00: spoken "at 3" (or Whisper mishearing "3pm" as "3am") means 15:00
         hour += 12
 
     return f"{hour:02d}:{minute:02d}"
@@ -376,9 +375,10 @@ def _fallback_parse(transcript: str, now_berlin: datetime, detected_lang: Option
     )
     is_list = bool(
         re.search(
-            r"\b(what are|show|list|check|do i have|was sind|welche|zeig|hab ich|habe ich|was steht)\b.*\b(meetings?|appointments?|termine?)\b"
+            r"\b(what are|what is|show|list|check|do i have|was sind|welche|zeig|hab ich|habe ich|was steht)\b.*\b(meetings?|appointments?|termine?)\b"
+            r"|\b(today'?s|todays|tomorrow'?s|tomorrows|heutige[n]?|morgige[n]?)\s+(meetings?|appointments?|termine?)\b"
             r"|\b(meetings?|termine)\s+(heute|morgen|übermorgen|today|tomorrow|this week|diese woche)\b"
-            r"|^(meetings?|meine termine|termine|today'?s meetings)\??$",
+            r"|^(meetings?|meine termine|termine|today'?s meetings?)\??$",
             low,
         )
     )
@@ -460,7 +460,7 @@ async def parse_voice_command(
     if settings.ANTHROPIC_API_KEY or is_mocked_claude:
         try:
             prompt = _build_prompt(clean_txt, now_local)
-            llm_raw = await claude_service.call_claude(prompt, max_tokens=320)
+            llm_raw = await claude_service.call_claude(prompt, max_tokens=320, model=VOICE_INTENT_MODEL)
             parsed = claude_service._parse_json(llm_raw)
             if parsed and "intent" in parsed:
                 raw_payload = parsed

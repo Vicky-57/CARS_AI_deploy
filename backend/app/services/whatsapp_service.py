@@ -114,14 +114,13 @@ async def run_within_twiml_budget(target_phone: Optional[str], coro_factory, bud
 
 
 def build_twiml(messages: List[str]) -> str:
-    """Build a valid TwiML <Response> containing zero or more <Message> blocks (each <= 1450 chars)."""
-    blocks: List[str] = []
-    for m in messages:
-        if not m:
-            continue
-        for chunk in _split_twilio_chunks(m):
-            blocks.append(f"<Message>{xml_escape(chunk)}</Message>")
-    inner = "".join(blocks)
+    """Build a valid TwiML <Response> combining short replies into a single <Message> when <= 1450 chars."""
+    clean = [m.strip() for m in messages if m and m.strip()]
+    if not clean:
+        return '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
+    combined = "\n\n".join(clean)
+    chunks = _split_twilio_chunks(combined)
+    inner = "".join(f"<Message>{xml_escape(chunk)}</Message>" for chunk in chunks)
     return f'<?xml version="1.0" encoding="UTF-8"?><Response>{inner}</Response>'
 
 
