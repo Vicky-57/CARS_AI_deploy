@@ -1,5 +1,9 @@
-import { useState, useEffect } from 'react';
-import { Mail, MessageSquare, Search, MessageCircle, User, Sparkles, RefreshCw, CheckCircle2, ChevronLeft, Send, ExternalLink, X, UserPlus } from 'lucide-react';
+import { useState, useEffect, useRef, useLayoutEffect } from 'react';
+import {
+  Mail, MessageSquare, Search, User, RefreshCw, CheckCircle2, ChevronLeft,
+  Send, ExternalLink, X, UserPlus, ArrowDownLeft, ArrowUpRight, FileEdit,
+  Inbox, Tag, ChevronDown, Check
+} from 'lucide-react';
 import { api } from '../api/api';
 import { format } from 'date-fns';
 import EmailViewCard from '../components/EmailViewCard';
@@ -99,6 +103,11 @@ export default function Communications() {
   const [search, setSearch] = useState('');
   const [pollingEmail, setPollingEmail] = useState(false);
   const [showTelegramModal, setShowTelegramModal] = useState(false);
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const tagDropdownRef = useRef(null);
+  const tabsBarRef = useRef(null);
+  const tabBtnRefs = useRef({});
+  const [tabIndicator, setTabIndicator] = useState({ left: 0, width: 0, ready: false });
 
   const loadCommunications = async () => {
     setLoading(true);
@@ -233,6 +242,43 @@ export default function Communications() {
   useEffect(() => {
     loadCommunications();
   }, []);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (tagDropdownRef.current && !tagDropdownRef.current.contains(e.target)) {
+        setTagMenuOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setTagMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const updateIndicator = () => {
+      const btn = tabBtnRefs.current[directionFilter];
+      if (btn) {
+        setTabIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+      }
+    };
+    updateIndicator();
+    let ro;
+    if (typeof ResizeObserver !== 'undefined' && tabsBarRef.current) {
+      ro = new ResizeObserver(updateIndicator);
+      ro.observe(tabsBarRef.current);
+    }
+    window.addEventListener('resize', updateIndicator);
+    return () => {
+      window.removeEventListener('resize', updateIndicator);
+      if (ro) ro.disconnect();
+    };
+  }, [directionFilter, contacts.length, drafts.length]);
 
   const selectContact = async (c) => {
     setSelected(c);
@@ -373,126 +419,215 @@ export default function Communications() {
     );
   };
 
-  return (
-    <div style={{ height: 'calc(100vh - 120px)', display: 'flex', flexDirection: 'column' }}>
-      {/* Frappe Workspace Header */}
-      <div className="page-header" style={{ marginBottom: 16 }}>
-        <div className="page-header-left">
-          <h1 className="page-title">Communications Inbox</h1>
-          <p className="page-subtitle">Live unified inbox (Strato IMAP & Outlook) integration</p>
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          {/* Channel Tabs */}
-          {/* <div style={{ display: 'inline-flex', background: 'var(--border)', padding: 2, borderRadius: 'var(--radius-sm)' }}>
-            {['EMAIL', 'TELEGRAM'].map(f => (
-              <button key={f} onClick={() => {
-                if (f === 'TELEGRAM') setShowTelegramModal(true);
-                else setFilter(f);
-              }} style={{
-                padding: '5px 12px', borderRadius: 4, fontWeight: 600, fontSize: '0.75rem',
-                border: 'none', cursor: 'pointer',
-                background: filter === f ? 'var(--surface)' : 'transparent',
-                color: filter === f ? 'var(--text-primary)' : 'var(--text-muted)',
-                boxShadow: filter === f ? 'var(--shadow-xs)' : 'none',
-              }}>{f === 'EMAIL' ? 'EMAIL' : f}</button>
-            ))}
-          </div> */}
+  const sortedTags = Object.keys(tagCounts).sort();
+  const activeTagCount = tagFilter === 'ALL' ? contacts.length : (tagCounts[tagFilter] || 0);
 
-          {/* Direction Filter Tabs: Received vs Sent vs Draft vs All */}
-          {directionFilter !== null && (
-            <div style={{ display: 'inline-flex', background: 'var(--border)', padding: 2, borderRadius: 'var(--radius-sm)' }}>
+  return (
+    <div className="comms-page">
+      {/* ── Workspace Hero Header ── */}
+      <header className="today-hero">
+        <div className="today-hero-left">
+          <div className="today-hero-meta">
+            <span>Brokerage</span>
+            <span className="today-meta-dot">·</span>
+            <span>Strato IMAP &amp; Outlook</span>
+            <span className="today-meta-dot">·</span>
+            <span>{contacts.length} threads</span>
+          </div>
+          <h1 className="today-title">Communications Inbox</h1>
+          <p className="page-subtitle" style={{ marginTop: 2 }}>
+            Live unified inbox, AI-drafted replies, and inbound customer inquiries
+          </p>
+        </div>
+
+        <div className="today-hero-actions">
+          <div className="today-action-group">
+            <button
+              type="button"
+              className="today-sync-btn"
+              onClick={handleSyncEmails}
+              disabled={pollingEmail}
+            >
+              <Mail size={13} className={pollingEmail ? 'spin' : ''} />
+              <span>{pollingEmail ? 'Syncing…' : 'Sync Strato'}</span>
+            </button>
+            <button
+              type="button"
+              className="today-refresh-btn"
+              onClick={loadCommunications}
+              disabled={loading}
+              title="Refresh communications"
+              aria-label="Refresh communications"
+            >
+              <RefreshCw size={13} className={loading ? 'spin' : ''} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* ── Structured Toolbar: Sliding Direction Tabs + Custom Tag Dropdown ── */}
+      <div className="comms-toolbar">
+        <div className="today-tabs-bar" ref={tabsBarRef} role="tablist" aria-label="Filter messages by direction">
+          {tabIndicator.ready && (
+            <span
+              className="today-tab-indicator"
+              aria-hidden="true"
+              style={{
+                width: tabIndicator.width,
+                transform: `translateX(${tabIndicator.left}px)`,
+              }}
+            />
+          )}
+          {[
+            { id: 'INBOUND',  label: 'Received', count: inboundCount, icon: <ArrowDownLeft size={13} /> },
+            { id: 'OUTBOUND', label: 'Sent',     count: outboundCount, icon: <ArrowUpRight size={13} /> },
+            { id: 'DRAFT',    label: 'Drafts',   count: draftCount, icon: <FileEdit size={13} /> },
+            { id: 'ALL',      label: 'All',      count: inboundCount + outboundCount, icon: <Inbox size={13} /> },
+          ].map(tab => (
+            <button
+              key={tab.id}
+              type="button"
+              ref={el => { tabBtnRefs.current[tab.id] = el; }}
+              role="tab"
+              aria-selected={directionFilter === tab.id}
+              className={`today-tab${directionFilter === tab.id ? ' active' : ''}`}
+              onClick={() => {
+                if (tab.id === 'DRAFT' || directionFilter === 'DRAFT') {
+                  setSelected(null);
+                  setThread([]);
+                }
+                setDirectionFilter(tab.id);
+                setTagMenuOpen(false);
+              }}
+            >
+              {tab.icon}
+              <span>{tab.label}</span>
+              <span className="today-tab-count">{tab.count}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="comms-toolbar-right">
+          {directionFilter === 'DRAFT' ? (
+            <div className="comms-subtabs" role="group" aria-label="Filter drafts by source">
               {[
-                { id: 'INBOUND', label: `↓ Received (${inboundCount})` },
-                { id: 'OUTBOUND', label: `↑ Sent (${outboundCount})` },
-                { id: 'DRAFT', label: `Draft (${draftCount})` },
-                { id: 'ALL', label: `All (${inboundCount + outboundCount})` },
-              ].map(tab => (
+                { id: 'ALL', label: `All Drafts (${draftCount})` },
+                { id: 'AI', label: `AI Drafts (${aiDraftCount})` },
+                { id: 'STRATO', label: `Strato (${stratoDraftCount})` },
+              ].map(opt => (
                 <button
-                  key={tab.id}
-                  onClick={() => {
-                    if (tab.id === 'DRAFT' || directionFilter === 'DRAFT') {
-                      setSelected(null);
-                      setThread([]);
-                    }
-                    setDirectionFilter(tab.id);
-                  }}
-                  style={{
-                    padding: '5px 10px', borderRadius: 4, fontWeight: 600, fontSize: '0.73rem',
-                    border: 'none', cursor: 'pointer',
-                    background: directionFilter === tab.id ? 'var(--surface)' : 'transparent',
-                    color: directionFilter === tab.id ? 'var(--text-primary)' : 'var(--text-muted)',
-                    boxShadow: directionFilter === tab.id ? 'var(--shadow-xs)' : 'none',
-                  }}
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDraftSourceFilter(opt.id)}
+                  className={`comms-subtab-btn${draftSourceFilter === opt.id ? ' active' : ''}`}
                 >
-                  {tab.label}
+                  {opt.label}
                 </button>
               ))}
             </div>
+          ) : (
+            <div className="comms-dropdown" ref={tagDropdownRef}>
+              <button
+                type="button"
+                className={`comms-dropdown-trigger${tagMenuOpen ? ' open' : ''}${tagFilter !== 'ALL' ? ' filtered' : ''}`}
+                onClick={() => setTagMenuOpen(v => !v)}
+                aria-haspopup="listbox"
+                aria-expanded={tagMenuOpen}
+                aria-label="Filter by mail tag"
+              >
+                <span className="comms-dropdown-trigger-left">
+                  <Tag size={13} style={{ color: tagFilter !== 'ALL' ? 'var(--accent-blue-hover)' : 'var(--text-muted)', flexShrink: 0 }} />
+                  <span className="comms-dropdown-label">
+                    {tagFilter === 'ALL' ? 'All tags' : tagFilter}
+                  </span>
+                  <span className="comms-dropdown-count">{activeTagCount}</span>
+                </span>
+                <ChevronDown size={14} className="comms-dropdown-chevron" />
+              </button>
+
+              {tagMenuOpen && (
+                <div className="comms-dropdown-menu" role="listbox" aria-label="Mail tag options">
+                  <div className="comms-dropdown-header">Filter by Tag</div>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={tagFilter === 'ALL'}
+                    className={`comms-dropdown-item${tagFilter === 'ALL' ? ' active' : ''}`}
+                    onClick={() => { setTagFilter('ALL'); setTagMenuOpen(false); }}
+                  >
+                    <span className="comms-dropdown-item-left">
+                      <span>All tags</span>
+                    </span>
+                    <span className="comms-dropdown-item-right">
+                      <span className="comms-dropdown-count">{contacts.length}</span>
+                      {tagFilter === 'ALL' && <Check size={13} />}
+                    </span>
+                  </button>
+                  {sortedTags.map(t => (
+                    <button
+                      key={t}
+                      type="button"
+                      role="option"
+                      aria-selected={tagFilter === t}
+                      className={`comms-dropdown-item${tagFilter === t ? ' active' : ''}`}
+                      onClick={() => { setTagFilter(t); setTagMenuOpen(false); }}
+                    >
+                      <span className="comms-dropdown-item-left">
+                        <span>{t}</span>
+                      </span>
+                      <span className="comms-dropdown-item-right">
+                        <span className="comms-dropdown-count">{tagCounts[t]}</span>
+                        {tagFilter === t && <Check size={13} />}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
-
-          <select
-            className="input"
-            value={tagFilter}
-            onChange={e => setTagFilter(e.target.value)}
-            style={{ fontSize: '0.75rem', padding: '5px 8px', minWidth: 150 }}
-            title="Filter by mail tag"
-          >
-            <option value="ALL">All tags ({contacts.length})</option>
-            {Object.keys(tagCounts).sort().map(t => (
-              <option key={t} value={t}>{t} ({tagCounts[t]})</option>
-            ))}
-          </select>
-
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={handleSyncEmails}
-            disabled={pollingEmail}
-          >
-            <Mail size={13} />
-            {pollingEmail ? 'Syncing…' : 'Sync Strato'}
-          </button>
-
-          <button className="btn btn-secondary btn-sm" onClick={loadCommunications}>
-            <RefreshCw size={13} />
-          </button>
         </div>
       </div>
 
       <div className={`split-panel ${selected ? 'thread-active' : ''}`} style={{ flex: 1, minHeight: 0 }}>
         {/* Contact list */}
         <div className="split-left">
-          <div style={{ padding: '8px 12px', borderBottom: '1px solid var(--border)', position: 'sticky', top: 0, zIndex: 10, background: 'var(--surface)' }}>
-            <div className="search-bar" style={{ maxWidth: '100%' }}>
-              <Search size={13} />
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search messages & contacts…" />
+          <div className="comms-list-head">
+            <div className="comms-search-wrap">
+              <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+              <input
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Search messages & contacts…"
+                aria-label="Search messages and contacts"
+              />
+              {search && (
+                <button
+                  type="button"
+                  className="comms-search-clear"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  title="Clear search"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
-            {directionFilter === 'DRAFT' && (
-              <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
-                {[
-                  { id: 'ALL', label: `All Drafts (${draftCount})` },
-                  { id: 'AI', label: `AI Drafts (${aiDraftCount})` },
-                  { id: 'STRATO', label: `Strato Drafts (${stratoDraftCount})` },
-                ].map(opt => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setDraftSourceFilter(opt.id)}
-                    style={{
-                      padding: '3px 9px',
-                      borderRadius: 999,
-                      border: '1px solid var(--border)',
-                      fontSize: '0.7rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      background: draftSourceFilter === opt.id ? 'var(--primary)' : 'var(--bg-subtle, transparent)',
-                      color: draftSourceFilter === opt.id ? '#fff' : 'var(--text-muted)',
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            )}
+            <div className="comms-list-meta">
+              <span>
+                {filtered.length} {directionFilter === 'DRAFT' ? (filtered.length === 1 ? 'draft' : 'drafts') : (filtered.length === 1 ? 'message' : 'messages')}
+              </span>
+              {directionFilter !== 'DRAFT' && tagFilter !== 'ALL' && (
+                <button
+                  type="button"
+                  className="comms-active-chip"
+                  onClick={() => setTagFilter('ALL')}
+                  title="Clear tag filter"
+                >
+                  <span>{tagFilter}</span>
+                  <X size={11} />
+                </button>
+              )}
+            </div>
           </div>
 
           {loading ? (
@@ -500,13 +635,13 @@ export default function Communications() {
           ) : filtered.length === 0 ? (
             <div className="empty-state">
               <MessageSquare size={24} />
-              <h3>
+              <h2>
                 {showSpam
                   ? 'No filtered spam messages'
                   : directionFilter === 'DRAFT'
                     ? 'No AI-drafted replies'
                     : 'No messages found'}
-              </h3>
+              </h2>
               <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                 {showSpam
                   ? 'Spam folder is clean.'
@@ -557,7 +692,7 @@ export default function Communications() {
           {!selected ? (
             <div className="empty-state" style={{ height: '100%', justifyContent: 'center' }}>
               <MessageSquare size={32} style={{ opacity: .2 }} />
-              <h3>{!showSpam && directionFilter === 'DRAFT' ? 'Select an AI draft' : 'Select a conversation'}</h3>
+              <h2>{!showSpam && directionFilter === 'DRAFT' ? 'Select an AI draft' : 'Select a conversation'}</h2>
               <p>
                 {!showSpam && directionFilter === 'DRAFT'
                   ? 'Click an item on the left to view the email reply drafted by AI.'
@@ -567,7 +702,13 @@ export default function Communications() {
           ) : (
             <>
               <div className="thread-header">
-                <button className="btn-icon show-on-mobile" style={{ padding: 4, flexShrink: 0 }} onClick={() => setSelected(null)}>
+                <button
+                  type="button"
+                  className="btn-icon show-on-mobile"
+                  style={{ padding: 4, flexShrink: 0 }}
+                  onClick={() => setSelected(null)}
+                  aria-label="Back to messages"
+                >
                   <ChevronLeft size={18} />
                 </button>
                 <div className="thread-header-peer">
@@ -622,15 +763,15 @@ export default function Communications() {
                       <h3 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--text-primary)' }}>Telegram Chatbot</h3>
                       <p style={{ margin: '8px 0 0 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>Continue this conversation in our dedicated Telegram Bot.</p>
                     </div>
-                    <a
-                      href="https://t.me/car_agents_bot"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="btn btn-primary"
-                      style={{ marginTop: 12, padding: '10px 24px', fontSize: '0.9rem' }}
-                    >
-                      Open in Telegram <ExternalLink size={14} style={{ marginLeft: 6 }} />
-                    </a>
+                      <a
+                        href="https://t.me/car_agents_bot"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn-primary"
+                        style={{ marginTop: 12, padding: '10px 24px', fontSize: '0.9rem' }}
+                      >
+                        Open in Telegram <ExternalLink size={14} style={{ marginLeft: 6 }} />
+                      </a>
                   </div>
                 ) : (
                   // ── Email Thread — Frappe Email Communication View ──
@@ -655,7 +796,13 @@ export default function Communications() {
         <div className="modal-overlay" onClick={() => setShowTelegramModal(false)}>
           <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 400, padding: 32, textAlign: 'center' }}>
             <div style={{ position: 'relative' }}>
-              <button className="btn-icon" onClick={() => setShowTelegramModal(false)} style={{ position: 'absolute', right: -16, top: -16 }}>
+              <button
+                type="button"
+                className="btn-icon"
+                onClick={() => setShowTelegramModal(false)}
+                style={{ position: 'absolute', right: -16, top: -16 }}
+                aria-label="Close Telegram dialog"
+              >
                 <X size={18} />
               </button>
               <div style={{ width: 72, height: 72, borderRadius: '50%', background: '#0088cc', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 20px', boxShadow: '0 4px 12px rgba(0, 136, 204, 0.3)' }}>
@@ -666,7 +813,7 @@ export default function Communications() {
               <a
                 href="https://t.me/car_agents_bot"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="btn btn-primary"
                 style={{ width: '100%', justifyContent: 'center', padding: '12px 0', fontSize: '0.95rem' }}
                 onClick={() => setShowTelegramModal(false)}

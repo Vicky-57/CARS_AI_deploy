@@ -10,6 +10,7 @@ import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { cleanText, formatContactName, getCleanInitials } from '../utils/textUtils';
+import BlockedSendersModal from '../components/BlockedSendersModal';
 
 const CATEGORY_OPTIONS = [
   { value: 'seller', label: 'Vehicle Seller (§3)' },
@@ -65,11 +66,16 @@ function isCustomerCategory(cat) {
   return ['seller', 'sourcing', 'sell_and_source', 'advertised_buyer', 'marketplace', 'lead_buy', 'lead_sell', 'lead_other', 'other'].includes(cat);
 }
 
-function isB2BCategory(cat, decision) {
-  return decision === 'b2b' || ['b2b_cooperation', 'b2b_offer', 'b2b_solicitation'].includes(cat);
+function isB2BCategory(cat, decision, tag) {
+  return decision === 'b2b' || ['b2b_cooperation', 'b2b_offer', 'b2b_solicitation'].includes(cat) || tag === 'B2B';
 }
 
-function isFlaggedCategory(cat, decision) {
+function isInvoiceCategory(cat, decision, tag) {
+  return cat === 'invoice' || decision === 'invoice' || tag === 'Invoice';
+}
+
+function isFlaggedCategory(cat, decision, tag) {
+  if (isB2BCategory(cat, decision, tag) || isInvoiceCategory(cat, decision, tag)) return false;
   return decision === 'drop' || ['spam', 'automated', 'marketing', 'b2b_advertising'].includes(cat);
 }
 
@@ -153,7 +159,7 @@ export default function TodayInquiries() {
       setReminders(remRows);
       if (whCfg) setWorkingHours(whCfg);
       if (rows.length && !selected) {
-        const firstLead = rows.find(r => !isFlaggedCategory(r.category, r.decision)) || rows[0];
+        const firstLead = rows.find(r => !isFlaggedCategory(r.category, r.decision, r.tag)) || rows[0];
         selectRow(firstLead);
       } else if (selected) {
         const refreshed = rows.find(r => r.id === selected.id);
@@ -379,14 +385,19 @@ export default function TodayInquiries() {
   });
 
   const getTabSlices = (rows) => {
-    const all = rows.filter(r => !isFlaggedCategory(r.category, r.decision) && !isB2BCategory(r.category, r.decision) && r.category !== 'invoice');
+    const all = rows.filter(
+      r =>
+        !isFlaggedCategory(r.category, r.decision, r.tag) &&
+        !isB2BCategory(r.category, r.decision, r.tag) &&
+        !isInvoiceCategory(r.category, r.decision, r.tag)
+    );
     return {
       ALL_LEADS: all,
       QUALIFIED: all.filter(r => r.is_qualified),
       NEEDS_INFO: all.filter(r => !r.is_qualified),
-      B2B: rows.filter(r => isB2BCategory(r.category, r.decision)),
-      INVOICES: rows.filter(r => r.category === 'invoice' || r.decision === 'invoice'),
-      FLAGGED: rows.filter(r => isFlaggedCategory(r.category, r.decision)),
+      B2B: rows.filter(r => isB2BCategory(r.category, r.decision, r.tag)),
+      INVOICES: rows.filter(r => isInvoiceCategory(r.category, r.decision, r.tag)),
+      FLAGGED: rows.filter(r => isFlaggedCategory(r.category, r.decision, r.tag)),
     };
   };
 
@@ -763,15 +774,15 @@ export default function TodayInquiries() {
                   const isSelected = selected?.id === r.id;
                   const params = r.extracted_params || {};
                   const veh = cleanText(params.manufacturer_model || '');
-                  const flagged = isFlaggedCategory(r.category, r.decision);
-                  const b2b = isB2BCategory(r.category, r.decision);
+                  const flagged = isFlaggedCategory(r.category, r.decision, r.tag);
+                  const b2b = isB2BCategory(r.category, r.decision, r.tag);
                   const displayName = formatContactName(r.sender_name || r.sender_email, r.sender_email, veh);
                   const initials = getCleanInitials(r.sender_name || r.sender_email, r.sender_email);
                   const dtStr = (() => {
                     try { return format(new Date(r.email_date || r.created_at), 'dd.MM · HH:mm'); } catch { return ''; }
                   })();
                   const avatarTone = flagged ? 'flagged' : b2b ? 'b2b' : r.is_qualified ? 'qualified' : 'needs-info';
-                  const isLeadItem = !flagged && !b2b && r.category !== 'invoice';
+                  const isLeadItem = !flagged && !b2b && !isInvoiceCategory(r.category, r.decision, r.tag);
 
                   return (
                     <div
@@ -860,7 +871,7 @@ export default function TodayInquiries() {
                     <div className="today-detail-top">
                       <div className="today-detail-head-info">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-                          {!isFlaggedCategory(selected.category, selected.decision) && !isB2BCategory(selected.category, selected.decision) && selected.category !== 'invoice' && (
+                          {!isFlaggedCategory(selected.category, selected.decision, selected.tag) && !isB2BCategory(selected.category, selected.decision, selected.tag) && !isInvoiceCategory(selected.category, selected.decision, selected.tag) && (
                             <span className={`today-pill ${selected.is_qualified ? 'today-pill-qualified' : 'today-pill-needs'}`}>
                               {selected.is_qualified ? <CheckCircle2 size={11} /> : <Clock size={11} />}
                               {selected.is_qualified ? 'Qualified' : 'Needs Info'}
@@ -1262,84 +1273,18 @@ export default function TodayInquiries() {
       )}
 
       {/* Sender Blocker & Strato Spam Sync Modal */}
-      {showBlockerModal && (
-        <div className="modal-overlay" onClick={() => setShowBlockerModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 520, padding: 24 }}>
-            <h3 style={{ marginTop: 0, marginBottom: 6 }}>🚫 Blocked Senders &amp; Strato Spam Sync</h3>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: 0, marginBottom: 14 }}>
-              Add any email address (<code>promo@site.de</code>) or full domain (<code>site.de</code>). All existing and future emails from that sender will go directly into <strong>Suspected Spam</strong> (and optionally move to your <strong>Strato Spam</strong> folder).
-            </p>
-            <form
-              onSubmit={e => {
-                e.preventDefault();
-                handleBlockSender(newBlockPattern, newBlockSyncStrato);
-              }}
-              style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}
-            >
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  className="input"
-                  value={newBlockPattern}
-                  onChange={e => setNewBlockPattern(e.target.value)}
-                  placeholder="e.g. newsletter@domain.de or domain.de"
-                  style={{ flex: 1 }}
-                />
-                <button type="submit" className="btn btn-primary btn-sm" disabled={blockingBusy}>
-                  {blockingBusy ? 'Blocking…' : 'Block'}
-                </button>
-              </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={newBlockSyncStrato}
-                  onChange={e => setNewBlockSyncStrato(e.target.checked)}
-                />
-                <span>Also move existing &amp; future emails to <strong>Strato Webmail Spam</strong> folder</span>
-              </label>
-            </form>
-
-            <div style={{ maxHeight: 240, overflowY: 'auto', borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-              {blockedRules.length === 0 ? (
-                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', padding: '8px 0' }}>
-                  No custom blocked senders yet.
-                </div>
-              ) : (
-                blockedRules.map(rule => (
-                  <div
-                    key={rule.pattern}
-                    style={{
-                      display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-                      padding: '6px 0', borderBottom: '1px solid var(--border)', fontSize: '0.82rem',
-                    }}
-                  >
-                    <div>
-                      <strong>{rule.pattern}</strong>
-                      {rule.sync_to_strato !== false && (
-                        <span style={{ marginLeft: 8, fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                          → Strato Spam
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => handleUnblockSender(rule.pattern)}
-                    >
-                      Unblock
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowBlockerModal(false)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <BlockedSendersModal
+        open={showBlockerModal}
+        onClose={() => setShowBlockerModal(false)}
+        blockedRules={blockedRules}
+        pattern={newBlockPattern}
+        onPatternChange={setNewBlockPattern}
+        syncStrato={newBlockSyncStrato}
+        onSyncStratoChange={setNewBlockSyncStrato}
+        busy={blockingBusy}
+        onBlock={handleBlockSender}
+        onUnblock={handleUnblockSender}
+      />
 
       {/* §10 Working Hours & Bavarian Holidays Configuration Modal */}
       {showHoursModal && (
