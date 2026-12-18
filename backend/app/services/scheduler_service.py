@@ -151,13 +151,14 @@ async def run_inactivity_check():
 
 
 async def run_outlook_email_poll():
-    """Polls Outlook/Strato inbox for new inbound leads and checks due Phase 1 reminders every 5 minutes."""
-    logger.info("Executing Outlook inbound email poll & due reminder check...")
-    try:
-        from app.services.outlook_service import poll_outlook_inbound_emails
-        await poll_outlook_inbound_emails()
-    except Exception as e:
-        logger.error(f"Outlook email poll error: {str(e)}")
+    """Checks due Phase 1 reminders every 5 minutes (Strato email polling disabled unless STRATO_ENABLED=True)."""
+    if getattr(settings, "STRATO_ENABLED", False):
+        logger.info("Executing inbound email poll & due reminder check...")
+        try:
+            from app.services.outlook_service import poll_outlook_inbound_emails
+            await poll_outlook_inbound_emails()
+        except Exception as e:
+            logger.error(f"Inbound email poll error: {str(e)}")
     try:
         from app.services.reminder_service import process_due_reminders
         await process_due_reminders()

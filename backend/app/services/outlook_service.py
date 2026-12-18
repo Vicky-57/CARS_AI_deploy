@@ -696,9 +696,9 @@ def _send_or_log_reply(
     from email.mime.multipart import MIMEMultipart
     import uuid
 
-    smtp_host = getattr(settings, "SMTP_HOST", "smtp.strato.de")
-    smtp_port = int(getattr(settings, "SMTP_PORT", 465))
-    smtp_user = getattr(settings, "SMTP_USER", "info@car-agents.de")
+    smtp_host = getattr(settings, "SMTP_HOST", "")
+    smtp_port = int(getattr(settings, "SMTP_PORT", 465) or 465)
+    smtp_user = getattr(settings, "SMTP_USER", "")
     smtp_pass = getattr(settings, "SMTP_PASSWORD", "")
 
     body_text = body_template.format(name=sender_name or "Interessent/in")
@@ -783,28 +783,19 @@ def _send_or_log_reply(
 
 async def poll_outlook_inbound_emails() -> List[Dict]:
     """
-    Polls the Strato IMAP inbox (info@car-agents.de) for new emails.
-
-    Safety guarantees:
-    - ONLY marks emails as Seen. Zero deletions. Zero archiving. Zero expunge.
-    - Skips all emails before ACTIVATION_DATE (2026-08-31).
-    - Skips emails already recorded in email_conversations (deduplication).
-    - In DRY_RUN mode: reads and logs, never sends SMTP.
-
-    Qualification flow (German, conversational):
-    - New genuine inquiry → create lead → send Q1 (intent confirm)
-    - Reply to Q1 → send Q2 (budget/vehicle details)
-    - Reply to Q2 → send Q3 (timeline)
-    - Reply to Q3 → mark lead is_qualified=True → Telegram alert
+    Polls inbound IMAP inbox for new emails. Disabled cleanly when STRATO_ENABLED=False.
     """
+    if not getattr(settings, "STRATO_ENABLED", False):
+        logger.info("Strato email integration disabled; skipping IMAP poll.")
+        return []
     import os
-    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    imap_host = getattr(settings, "IMAP_HOST", "")
     imap_port = int(getattr(settings, "IMAP_PORT", 993))
-    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_user = getattr(settings, "IMAP_USER", "")
     imap_pass = getattr(settings, "IMAP_PASSWORD", "")
 
-    if not imap_pass:
-        logger.warning("IMAP_PASSWORD not configured. Skipping email poll.")
+    if not imap_host or not imap_user or not imap_pass:
+        logger.warning("IMAP credentials not configured. Skipping email poll.")
         return []
 
     mode = "DRY_RUN" if DRY_RUN else "LIVE"
@@ -1258,16 +1249,14 @@ _STRATO_DRAFTS_CACHE: Dict = {"ts": 0.0, "drafts": []}
 
 
 def sync_strato_sent_emails(limit: int = 60) -> int:
-    """
-    Read-only sync of Strato IMAP 'Sent Items' into the Supabase `communications` table
-    (is_inbound=False) so emails sent directly from Strato Webmail / Outlook appear in
-    Communications -> Sent. Deduplicates cleanly without modifying Strato flags.
-    """
-    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
+    """Read-only sync of IMAP 'Sent Items'. Returns 0 when STRATO_ENABLED=False."""
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return 0
+    imap_host = getattr(settings, "IMAP_HOST", "")
     imap_port = int(getattr(settings, "IMAP_PORT", 993))
-    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_user = getattr(settings, "IMAP_USER", "")
     imap_pass = getattr(settings, "IMAP_PASSWORD", "")
-    if not imap_pass:
+    if not imap_host or not imap_user or not imap_pass:
         return 0
 
     sb = get_supabase()
@@ -1360,18 +1349,20 @@ def sync_strato_sent_emails(limit: int = 60) -> int:
 
 def fetch_strato_drafts(force_refresh: bool = False) -> List[Dict]:
     """
-    Read-only fetch of Strato IMAP 'Drafts' folder (cached 45s in memory for instant tab switches).
+    Read-only fetch of IMAP 'Drafts' folder. Returns [] when STRATO_ENABLED=False.
     """
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return []
     import time
     now = time.time()
     if not force_refresh and _STRATO_DRAFTS_CACHE["drafts"] and (now - _STRATO_DRAFTS_CACHE["ts"]) < 45:
         return list(_STRATO_DRAFTS_CACHE["drafts"])
 
-    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
-    imap_port = int(getattr(settings, "IMAP_PORT", 993))
-    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_host = getattr(settings, "IMAP_HOST", "")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993) or 993)
+    imap_user = getattr(settings, "IMAP_USER", "")
     imap_pass = getattr(settings, "IMAP_PASSWORD", "")
-    if not imap_pass:
+    if not imap_host or not imap_user or not imap_pass:
         return []
 
     drafts: List[Dict] = []
@@ -1454,14 +1445,14 @@ def _imap_move_uids_to_spam(mail: imaplib.IMAP4_SSL, uids: List[bytes]) -> int:
 
 
 def move_message_id_to_strato_spam(message_id: str) -> int:
-    """Move a single message (matched by RFC Message-ID header) from Strato INBOX to Spam."""
-    if not message_id:
+    """Move a single message (matched by RFC Message-ID header) from IMAP INBOX to Spam."""
+    if not message_id or not getattr(settings, "STRATO_ENABLED", False):
         return 0
-    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
-    imap_port = int(getattr(settings, "IMAP_PORT", 993))
-    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_host = getattr(settings, "IMAP_HOST", "")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993) or 993)
+    imap_user = getattr(settings, "IMAP_USER", "")
     imap_pass = getattr(settings, "IMAP_PASSWORD", "")
-    if not imap_pass:
+    if not imap_host or not imap_user or not imap_pass:
         return 0
     try:
         with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:
@@ -1478,17 +1469,19 @@ def move_message_id_to_strato_spam(message_id: str) -> int:
 
 def move_sender_emails_to_strato_spam(pattern: str, max_move: int = 100) -> int:
     """
-    Move all Strato INBOX emails from an exact blocked email address or domain into Strato's 'Spam' folder.
-    Uses IMAP UID SEARCH FROM + UID MOVE (atomic, never permanently deletes).
+    Move IMAP INBOX emails from an exact blocked email address or domain into 'Spam'.
+    Disabled when STRATO_ENABLED=False.
     """
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return 0
     pat = (pattern or "").lower().strip().lstrip("@")
     if not pat:
         return 0
-    imap_host = getattr(settings, "IMAP_HOST", "imap.strato.de")
-    imap_port = int(getattr(settings, "IMAP_PORT", 993))
-    imap_user = getattr(settings, "IMAP_USER", "info@car-agents.de")
+    imap_host = getattr(settings, "IMAP_HOST", "")
+    imap_port = int(getattr(settings, "IMAP_PORT", 993) or 993)
+    imap_user = getattr(settings, "IMAP_USER", "")
     imap_pass = getattr(settings, "IMAP_PASSWORD", "")
-    if not imap_pass:
+    if not imap_host or not imap_user or not imap_pass:
         return 0
     try:
         with imaplib.IMAP4_SSL(imap_host, imap_port) as mail:

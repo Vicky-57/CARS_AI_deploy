@@ -520,11 +520,11 @@ export default function Dashboard() {
                 <ChevronRight size={16} className="dash-op-arrow" />
               </NavLink>
 
-              <NavLink to="/contracts" className="dash-op">
-                <div className="dash-op-icon"><FileText size={17} /></div>
+              <NavLink to="/calendar" className="dash-op">
+                <div className="dash-op-icon"><Calendar size={17} /></div>
                 <div className="dash-op-text">
-                  <div className="dash-op-title">Contracts</div>
-                  <div className="dash-op-sub">1-click PDF generation</div>
+                  <div className="dash-op-title">Calendar</div>
+                  <div className="dash-op-sub">Meetings &amp; schedule</div>
                 </div>
                 <ChevronRight size={16} className="dash-op-arrow" />
               </NavLink>
@@ -533,7 +533,7 @@ export default function Dashboard() {
                 <div className="dash-op-icon"><ExternalLink size={17} /></div>
                 <div className="dash-op-text">
                   <div className="dash-op-title">Integrations</div>
-                  <div className="dash-op-sub">Google Drive &amp; Outlook</div>
+                  <div className="dash-op-sub">Google Drive &amp; Calendar</div>
                 </div>
                 <ChevronRight size={16} className="dash-op-arrow" />
               </NavLink>

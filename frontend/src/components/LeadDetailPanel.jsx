@@ -866,7 +866,7 @@ export default function LeadDetailPanel({ lead, onClose, onConvert, onRefresh, c
                       ) : isEmail ? (
                         <>
                           <Mail size={13} color="var(--text-secondary)" />
-                          <span>Strato Email</span>
+                          <span>Email</span>
                         </>
                       ) : (
                         <span>{lead.source || lead.channel || 'Manual'}</span>
@@ -1121,7 +1121,7 @@ export default function LeadDetailPanel({ lead, onClose, onConvert, onRefresh, c
                   <div className="empty-state" style={{ padding: '20px 0' }}>
                     <Mail size={22} style={{ opacity: 0.3 }} />
                     <div className="empty-state-title" style={{ fontSize: '0.85rem' }}>No email correspondence</div>
-                    <div className="empty-state-sub">Emails synchronized via Strato matching this address appear here.</div>
+                    <div className="empty-state-sub">Emails matching this address appear here.</div>
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

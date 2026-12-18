@@ -400,7 +400,7 @@ export default function Leads() {
           </div>
           <p className="page-subtitle">
             {activeTab === 'leads'
-              ? 'Inbound inquiries from Strato Email, WhatsApp, and Web Forms.'
+              ? 'Inbound inquiries from Email, WhatsApp, and Web.'
               : 'Manage client relationships, contact records, and active deal histories.'}
           </p>
         </div>

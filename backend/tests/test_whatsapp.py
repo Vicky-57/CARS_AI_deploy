@@ -401,7 +401,7 @@ def test_upload_stores_without_ocr_and_scan_parses_to_templates():
         run(handler.handle_message(text_msg(OWNER, "1", "sc5")))  # Confirm save
         assert store._mem_leads["l_doc"]["vin"] == "WP0ZZZ99ZTS392123"
         assert store._mem_projects[0]["vin"] == "WP0ZZZ99ZTS392123"
-        assert "Template Data" in body_of(sent_to(OWNER)[-1]) or "sell_b2c" in body_of(sent_to(OWNER)[-1])
+        assert "OCR Fields Saved" in body_of(sent_to(OWNER)[-1])
     finally:
         docs.scan_document = orig_scan
         owner.download_media = orig_dl

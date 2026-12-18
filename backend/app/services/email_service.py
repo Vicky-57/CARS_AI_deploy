@@ -196,13 +196,13 @@ async def _process_email_lead(sender: str, subject: str, body: str):
 
 def send_email_briefing(to_email: str, subject: str, html_content: str):
     """Sends HTML email briefing via SMTP."""
-    smtp_server = getattr(settings, "SMTP_HOST", None) or getattr(settings, "SMTP_SERVER", "smtp.strato.de")
-    smtp_port = getattr(settings, "SMTP_PORT", 465)
-    smtp_user = getattr(settings, "SMTP_USER", None) or getattr(settings, "EMAIL_USER", "") or settings.BRIEFING_EMAIL_RECIPIENT
-    smtp_pass = getattr(settings, "SMTP_PASSWORD", None) or getattr(settings, "EMAIL_PASSWORD", "") or os.getenv("SMTP_PASSWORD", "")
+    smtp_server = getattr(settings, "SMTP_HOST", "") or ""
+    smtp_port = int(getattr(settings, "SMTP_PORT", 465) or 465)
+    smtp_user = getattr(settings, "SMTP_USER", "") or ""
+    smtp_pass = getattr(settings, "SMTP_PASSWORD", "") or ""
 
-    if not smtp_pass or not smtp_user:
-        logger.warning("SMTP SMTP_USER or SMTP_PASSWORD not configured. Email briefing skipped.")
+    if not smtp_server or not smtp_pass or not smtp_user or not to_email:
+        logger.warning("SMTP not configured. Email briefing skipped.")
         return
 
     try:

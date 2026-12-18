@@ -12,12 +12,9 @@ import Leads from './pages/Leads';
 import Projects from './pages/Projects';
 import Deals from './pages/Deals';
 import Communications from './pages/Communications';
-import Contracts from './pages/Contracts';
 import CalendarPage from './pages/Calendar';
 import Auth from './pages/Auth';
 import Profile from './pages/Profile';
-import SellForm from './pages/SellForm';
-import BuyForm from './pages/BuyForm';
 import TodayInquiries from './pages/TodayInquiries';
 import B2BDeals from './pages/B2BDeals';
 import { api, supabase } from './api/api';
@@ -40,10 +37,9 @@ const NAV = [
     ],
   },
   {
-    section: 'Tools & Documentation',
+    section: 'Tools & Communication',
     items: [
       { path: '/communications', icon: MessageSquare, label: 'Communications' },
-      { path: '/contracts', icon: FileText, label: 'Documentation' },
       { path: '/calendar', icon: Calendar, label: 'Calendar' },
     ],
   },
@@ -58,7 +54,6 @@ const BREADCRUMB_MAP = {
   '/deals': ['Brokerage', 'Deals & Projects'],
   '/b2b': ['CRM', 'B2B & Partners'],
   '/communications': ['Brokerage', 'Communications'],
-  '/contracts': ['Documentation', 'Contract Engine'],
   '/calendar': ['Tools', 'Calendar & Schedule'],
   '/profile': ['System', 'Profile & Settings'],
 };
@@ -77,7 +72,6 @@ function DeskTopbar({ online, userProfile }) {
     if (term.includes('lead')) navigate('/leads');
     else if (term.includes('deal') || term.includes('project') || term.includes('car')) navigate('/projects');
     else if (term.includes('customer') || term.includes('client')) navigate('/leads?tab=customers');
-    else if (term.includes('contract') || term.includes('doc') || term.includes('pdf')) navigate('/contracts');
     else if (term.includes('cal') || term.includes('sched')) navigate('/calendar');
     else if (term.includes('set') || term.includes('prof')) navigate('/profile');
     else navigate('/leads');
@@ -352,12 +346,6 @@ function AppRoutes({ isAuthenticated, online, userProfile, onLogin, onLogout }) 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
     return localStorage.getItem('sidebar_collapsed') === 'true';
   });
-  const { pathname } = useLocation();
-
-  // Public customer forms — accessible without portal login
-  if (pathname.startsWith('/form/')) {
-    return pathname === '/form/buy' ? <BuyForm /> : <SellForm />;
-  }
 
   if (!isAuthenticated) {
     return (
@@ -420,7 +408,6 @@ function AppRoutes({ isAuthenticated, online, userProfile, onLogin, onLogout }) 
               <Route path="/projects" element={<Projects />} />
               <Route path="/deals" element={<Projects />} />
               <Route path="/b2b" element={<B2BDeals />} />
-              <Route path="/contracts" element={<Contracts />} />
               <Route path="/calendar" element={<CalendarPage />} />
               <Route path="/profile" element={<Profile />} />
             </Routes>

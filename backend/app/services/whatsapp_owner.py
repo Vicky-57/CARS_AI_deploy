@@ -35,7 +35,7 @@ HELP_MENU_BUTTONS = [
     ("schedule", "📅 Schedule meeting", "Book free slot with client"),
     ("meetings", "🗓️ My meetings", "Today & upcoming meetings"),
     ("upload", "📎 Upload document", "Save file to customer folder"),
-    ("scan", "🔎 Scan doc (OCR)", "Extract fields & contract PDF"),
+    ("scan", "🔎 Scan doc (OCR)", "Extract fields into CRM"),
     ("reset", "🔄 Reset session", "Restart qualification test"),
     ("today", "📋 Today's inquiries", "All leads, params, missing info & drafts"),
     ("mail", "📩 Email review (mail)", "Approve drafts, reclassify or flag spam"),
@@ -296,7 +296,7 @@ async def handle_owner(phone: str, inp: Dict, text: str) -> None:
             "📎 Document received. What would you like to do with it?",
             buttons=[
                 ("route_upload", "📎 Upload Document", "Save to customer folder (no OCR)"),
-                ("route_scan", "🔎 Scan (OCR)", "Extract fields into templates"),
+                ("route_scan", "🔎 Scan (OCR)", "Extract fields into CRM"),
             ],
         )
         return
@@ -1698,7 +1698,7 @@ async def _start_scan(phone: str, initial_arg: str = "", buffered_media: Optiona
         "buffered_media": buffered_media,
     })
     btns = [(f"sctype_{k}", title, "") for k, title in docs.SCAN_DOC_TYPES]
-    await send_message(phone, "🔎 *Scan Document (OCR -> Templates)*\nSelect document type to parse:", buttons=btns)
+    await send_message(phone, "🔎 *Scan Document (OCR -> CRM)*\nSelect document type to parse:", buttons=btns)
 
 
 async def _handle_scan_step(phone: str, state: Dict, raw_text: str, btn_id: str) -> None:
@@ -1778,65 +1778,15 @@ async def _handle_scan_step(phone: str, state: Dict, raw_text: str, btn_id: str)
                 return
             applied = docs.apply_ocr_to_crm(state.get("extracted") or {}, cust)
             targets = ", ".join(applied["updated_targets"]) or "CRM"
-            rec_tpl = applied["recommended_template"]
-
-            # Advance to optional 1-click PDF contract generation step (§11)
-            state["step"] = "sc_pick_template"
-            state["canonical_fields"] = applied.get("canonical_fields") or {}
-            store.save_session(phone, state)
+            store.delete_session(phone)
             await send_message(
                 phone,
                 f"✅ *OCR Fields Saved!*\n"
                 f"👤 Customer: {cust['name']}\n"
-                f"💾 Updated: {targets}\n"
-                f"📄 Template ready: `{rec_tpl}`\n\n"
-                f"Would you like to generate a pre-filled Contract PDF draft now? (Reply 1-5 or tap):",
-                buttons=[
-                    ("sctpl_sell_b2c", "1. Vermittlung B2C", "Verkauf Aktiv (sell_b2c)"),
-                    ("sctpl_buy_passiv", "2. Beschaffung", "Suchauftrag Passiv (buy_passiv)"),
-                    ("sctpl_kaufvertrag", "3. Kaufvertrag C2C", "Bilingualer Kaufvertrag"),
-                    ("sctpl_handover", "4. Übergabeprotokoll", "Fahrzeug-Übergabe"),
-                    ("sctpl_skip", "5. Skip (Done)", "Do not generate PDF now"),
-                ],
+                f"💾 Updated: {targets}",
             )
             return
-        await send_message(phone, "Reply 1 to Save into CRM & Templates, or 2 to Discard.")
-        return
-
-    if step == "sc_pick_template":
-        tpl_keys = ["sell_b2c", "buy_passiv", "kaufvertrag", "handover"]
-        if btn_id == "sctpl_skip" or low in ("5", "skip", "no", "done"):
-            store.delete_session(phone)
-            await send_message(phone, "✅ Done! You can also generate or edit contracts anytime in the Web Portal (`/contracts`).")
-            return
-        chosen_tpl = None
-        if btn_id.startswith("sctpl_") and btn_id[6:] in tpl_keys:
-            chosen_tpl = btn_id[6:]
-        elif low in ("1", "2", "3", "4"):
-            chosen_tpl = tpl_keys[int(low) - 1]
-        elif low in tpl_keys:
-            chosen_tpl = low
-        if not chosen_tpl:
-            store.delete_session(phone)
-            await send_message(phone, "✅ OCR saved.")
-            return
-
-        cust = state.get("customer") or {}
-        canonical = state.get("canonical_fields") or docs.to_canonical_template_fields(state.get("extracted") or {})
-        store.delete_session(phone)
-        try:
-            pdf_res = await docs.generate_and_store_contract_pdf(chosen_tpl, canonical, cust)
-            url_line = f"\n🔗 {pdf_res['file_url']}" if pdf_res.get("file_url") else ""
-            await send_message(
-                phone,
-                f"📄 *Pre-Filled Contract Draft Generated!*\n"
-                f"👤 Customer: {cust.get('name')}\n"
-                f"📋 Template: *{pdf_res.get('template_label')}*\n"
-                f"📁 File: `{pdf_res.get('file_name')}`{url_line}",
-            )
-        except Exception as e:
-            logger.warning(f"WhatsApp contract PDF generation failed: {e}")
-            await send_message(phone, f"⚠️ Could not render PDF directly ({e}). Fields are saved in CRM for `/contracts`.")
+        await send_message(phone, "Reply 1 to Save into CRM, or 2 to Discard.")
         return
 
     if step == "sc_wait_file":

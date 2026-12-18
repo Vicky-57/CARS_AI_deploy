@@ -212,24 +212,6 @@ export default function Communications() {
       setConvertedMap(initialConvertedMap);
       setContacts(uniqueContacts);
       setDrafts(sortedAiDrafts);
-
-      // Load live Strato Drafts asynchronously in background (never blocks initial render)
-      api.getStratoDrafts().then(stratoDrafts => {
-        if (!stratoDrafts || !stratoDrafts.length) return;
-        const normalizedStratoDrafts = stratoDrafts.map(sd => ({
-          ...sd,
-          is_inbound: false,
-          is_draft: true,
-          draft_source: 'STRATO',
-          channel: 'STRATO_EMAIL',
-        }));
-        setDrafts(prev => {
-          const onlyAi = prev.filter(d => d.draft_source !== 'STRATO');
-          return [...onlyAi, ...normalizedStratoDrafts].sort(
-            (a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)
-          );
-        });
-      }).catch(() => {});
     } catch (err) {
       console.error('Error loading communications:', err);
       setContacts([]);
@@ -329,11 +311,15 @@ export default function Communications() {
     setPollingEmail(true);
     try {
       const res = await api.triggerEmailPoll();
-      const count = res.processed || 0;
-      toast.success(`Strato Inbox Sync Complete: ${count} new email lead(s) processed.`);
+      if (res?.disabled) {
+        toast.info('Email sync is disconnected. Showing CRM & WhatsApp messages.');
+      } else {
+        const count = res.processed || 0;
+        toast.success(`Inbox Sync Complete: ${count} new email lead(s) processed.`);
+      }
       loadCommunications();
     } catch (err) {
-      toast.error('Error syncing Strato email inbox: ' + err.message);
+      toast.error('Error refreshing inbox: ' + err.message);
     } finally {
       setPollingEmail(false);
     }
@@ -430,7 +416,7 @@ export default function Communications() {
           <div className="today-hero-meta">
             <span>Brokerage</span>
             <span className="today-meta-dot">·</span>
-            <span>Strato IMAP &amp; Outlook</span>
+            <span>Email &amp; WhatsApp</span>
             <span className="today-meta-dot">·</span>
             <span>{contacts.length} threads</span>
           </div>
@@ -442,15 +428,6 @@ export default function Communications() {
 
         <div className="today-hero-actions">
           <div className="today-action-group">
-            <button
-              type="button"
-              className="today-sync-btn"
-              onClick={handleSyncEmails}
-              disabled={pollingEmail}
-            >
-              <Mail size={13} className={pollingEmail ? 'spin' : ''} />
-              <span>{pollingEmail ? 'Syncing…' : 'Sync Strato'}</span>
-            </button>
             <button
               type="button"
               className="today-refresh-btn"
@@ -513,7 +490,6 @@ export default function Communications() {
               {[
                 { id: 'ALL', label: `All Drafts (${draftCount})` },
                 { id: 'AI', label: `AI Drafts (${aiDraftCount})` },
-                { id: 'STRATO', label: `Strato (${stratoDraftCount})` },
               ].map(opt => (
                 <button
                   key={opt.id}

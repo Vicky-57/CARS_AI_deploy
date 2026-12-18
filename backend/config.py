@@ -7,17 +7,18 @@ class Settings(BaseSettings):
     SUPABASE_SECRET_KEY: str = ""
     SUPABASE_PUBLISHABLE_KEY: str = "sb_publishable_s5EKZcMXdOb6LBSF-I758A_-cS8v1Zm"
 
-    # Microsoft Outlook 365 & Strato Email Integration
+    # Microsoft Outlook 365 & Email Integration (Strato disconnected by default)
+    STRATO_ENABLED: bool = False
     OUTLOOK_ICS_URL: str = ""
     USE_OUTLOOK_CALENDAR: bool = False       # Meetings use Google Calendar; set True to also read Outlook ICS busy time
-    IMAP_HOST: str = "imap.strato.de"
+    IMAP_HOST: str = ""
     IMAP_PORT: int = 993
-    IMAP_USER: str = "info@car-agents.de"
-    
+    IMAP_USER: str = ""
+
     IMAP_PASSWORD: str = ""
-    SMTP_HOST: str = "smtp.strato.de"
+    SMTP_HOST: str = ""
     SMTP_PORT: int = 465
-    SMTP_USER: str = "info@car-agents.de"
+    SMTP_USER: str = ""
     SMTP_PASSWORD: str = ""
     EMAIL_AUTO_REPLY: bool = False           # Phase 1: False = Draft-only (owner approves); True = auto-send Q1 to leads
 
@@ -41,7 +42,7 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_WHATSAPP_FROM: str = ""
     TWILIO_CONTENT_ENABLED: bool = False     # Set True after upgrading off Twilio Trial to enable Content API buttons
-    BRIEFING_EMAIL_RECIPIENT: str = "info@car-agents.de"
+    BRIEFING_EMAIL_RECIPIENT: str = ""
 
     # Local AI Services
     WHISPER_MODEL_SIZE: str = "base"

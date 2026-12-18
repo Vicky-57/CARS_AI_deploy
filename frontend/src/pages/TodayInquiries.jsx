@@ -180,10 +180,14 @@ export default function TodayInquiries() {
     setSyncing(true);
     try {
       const res = await api.triggerEmailPoll();
-      toast.success(`Strato Sync finished (${res.processed || 0} new message(s)).`);
+      if (res?.disabled) {
+        toast.info('Email sync is disconnected.');
+      } else {
+        toast.success(`Inbox sync finished (${res.processed || 0} new message(s)).`);
+      }
       loadData();
     } catch (err) {
-      toast.error('Sync failed: ' + err.message);
+      toast.error('Refresh failed: ' + err.message);
     } finally {
       setSyncing(false);
     }
@@ -262,7 +266,7 @@ export default function TodayInquiries() {
     }
   };
 
-  const handleBlockSender = async (patternToBlock, syncStrato = true) => {
+  const handleBlockSender = async (patternToBlock, syncStrato = false) => {
     const pat = (patternToBlock || '').trim().toLowerCase();
     if (!pat || !pat.includes('.')) {
       toast.error('Enter a valid email address or domain (e.g. spam@site.de or site.de).');
@@ -270,9 +274,8 @@ export default function TodayInquiries() {
     }
     setBlockingBusy(true);
     try {
-      const res = await api.blockSender({ pattern: pat, sync_to_strato: syncStrato, apply_existing: true });
-      const stratoNote = syncStrato ? ` · ${res.strato_moved || 0} moved to Strato Spam` : '';
-      toast.success(`Blocked "${pat}" (${res.crm_updated || 0} CRM mail(s) marked Spam${stratoNote}). Future mails will go straight to Spam.`);
+      const res = await api.blockSender({ pattern: pat, sync_to_strato: false, apply_existing: true });
+      toast.success(`Blocked "${pat}" (${res.crm_updated || 0} CRM mail(s) marked Spam). Future mails will go straight to Spam.`);
       setNewBlockPattern('');
       const rules = await api.getBlockedSenders();
       setBlockedRules(rules);
@@ -559,7 +562,7 @@ export default function TodayInquiries() {
             type="button"
             className="today-mode-btn"
             onClick={() => setShowBlockerModal(true)}
-            title="Block spam emails or domains permanently (CRM + Strato Spam folder)"
+            title="Block spam emails or domains permanently in CRM"
           >
             <ShieldAlert size={13} />
             <span>Blocked ({blockedRules.length})</span>
@@ -576,10 +579,6 @@ export default function TodayInquiries() {
           </button>
 
           <div className="today-action-group">
-            <button className="today-sync-btn" onClick={handleSync} disabled={syncing}>
-              <Mail size={13} />
-              <span>{syncing ? 'Syncing…' : 'Sync Strato'}</span>
-            </button>
             <button
               className="today-refresh-btn"
               onClick={loadData}
@@ -1254,12 +1253,12 @@ export default function TodayInquiries() {
                         {selected?.sender_email && (
                           <button
                             className="btn btn-secondary"
-                            onClick={() => handleBlockSender(selected.sender_email, true)}
+                            onClick={() => handleBlockSender(selected.sender_email, false)}
                             disabled={submitting || blockingBusy}
-                            title="Block this sender permanently in CRM & move all their emails to Strato Spam"
+                            title="Block this sender permanently in CRM"
                           >
                             <ShieldAlert size={13} />
-                            <span>{blockingBusy ? 'Blocking…' : 'Block Sender (+ Strato Spam)'}</span>
+                            <span>{blockingBusy ? 'Blocking…' : 'Block Sender'}</span>
                           </button>
                         )}
                       </div>

@@ -125,6 +125,16 @@ async def check_conflict(req: ConflictCheckRequest):
 
 @router.post("/poll-emails")
 async def trigger_email_poll():
+    from config import settings
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return {
+            "success": True,
+            "disabled": True,
+            "new_leads_created": 0,
+            "processed": 0,
+            "leads": [],
+            "message": "Strato email integration is disconnected.",
+        }
     try:
         new_leads = await poll_outlook_inbound_emails()
         return {
@@ -139,14 +149,20 @@ async def trigger_email_poll():
 
 @router.get("/strato-drafts")
 async def list_strato_drafts(refresh: bool = False):
-    """Fetch live drafts directly from Strato IMAP 'Drafts' folder (read-only)."""
+    """Strato IMAP Drafts sync (returns empty list when Strato is disconnected)."""
+    from config import settings
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return {"drafts": [], "count": 0, "disabled": True}
     drafts = fetch_strato_drafts(force_refresh=refresh)
     return {"drafts": drafts, "count": len(drafts)}
 
 
 @router.post("/sync-sent")
 async def trigger_sync_sent(limit: int = 60):
-    """Sync Strato IMAP 'Sent Items' into communications table (read-only)."""
+    """Strato IMAP Sent sync (disabled when Strato is disconnected)."""
+    from config import settings
+    if not getattr(settings, "STRATO_ENABLED", False):
+        return {"success": True, "synced_sent": 0, "disabled": True}
     added = sync_strato_sent_emails(limit=limit)
     return {"success": True, "synced_sent": added}
 
@@ -154,19 +170,17 @@ async def trigger_sync_sent(limit: int = 60):
 @router.get("/status")
 async def outlook_integration_status():
     from config import settings
+    enabled = bool(getattr(settings, "STRATO_ENABLED", False))
     ics_url = getattr(settings, "OUTLOOK_ICS_URL", None)
-    imap_user = getattr(settings, "IMAP_USER", None)
-    imap_pass = getattr(settings, "IMAP_PASSWORD", None)
+    imap_user = getattr(settings, "IMAP_USER", None) if enabled else None
+    imap_pass = getattr(settings, "IMAP_PASSWORD", None) if enabled else None
     return {
+        "strato_enabled": enabled,
         "ics_feed_configured": bool(ics_url),
         "imap_email_configured": bool(imap_user),
         "imap_password_configured": bool(imap_pass),
-        "imap_user": imap_user or "Not set",
+        "imap_user": imap_user or "Disconnected",
         "email_auto_reply": bool(getattr(settings, "EMAIL_AUTO_REPLY", False)),
-        "guide": {
-            "ics_feed": "In Outlook 365, go to Calendar → Share → Publish → Copy ICS link → set as OUTLOOK_ICS_URL in .env",
-            "imap": "Set IMAP_HOST, IMAP_PORT, IMAP_USER, and IMAP_PASSWORD in .env",
-        },
     }
 
 
@@ -193,12 +207,15 @@ async def add_blocked_sender(req: BlockSenderRequest):
       3. If sync_to_strato=True, moves matching emails in Strato INBOX -> Strato Spam folder.
     """
     from app.services import email_triage_store as tstore
+    from config import settings
     pat = (req.pattern or "").lower().strip().lstrip("@")
     if not pat or "." not in pat:
         raise HTTPException(status_code=400, detail="Please enter a valid email address or domain (e.g. promo@site.de or site.de).")
-    saved = tstore.set_rule(pat, "deny", sync_to_strato=req.sync_to_strato, notes=req.notes)
+    strato_active = bool(getattr(settings, "STRATO_ENABLED", False))
+    sync_flag = bool(req.sync_to_strato and strato_active)
+    saved = tstore.set_rule(pat, "deny", sync_to_strato=sync_flag, notes=req.notes)
     crm_updated = tstore.bulk_mark_sender_spam(pat) if req.apply_existing else 0
-    strato_moved = move_sender_emails_to_strato_spam(pat) if (req.sync_to_strato and req.apply_existing) else 0
+    strato_moved = move_sender_emails_to_strato_spam(pat) if (sync_flag and req.apply_existing) else 0
     return {
         "success": True,
         "rule": saved,

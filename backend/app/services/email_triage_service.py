@@ -362,7 +362,7 @@ def build_draft_reply(
                 f"Thank you for your inquiry regarding the {veh}.\n\n"
                 f"We are checking the current status and would be happy to answer your questions or coordinate a viewing appointment personally.\n"
                 f"Please let us know your phone number and when we can best reach you for a quick call.\n\n"
-                f"Best regards,\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Best regards,\nCAR-AGENTS Team"
             )
         else:
             body = (
@@ -370,7 +370,7 @@ def build_draft_reply(
                 f"vielen Dank für Ihr Interesse an unserem inserierten Fahrzeug ({veh}).\n\n"
                 f"Gerne klären wir Ihre Anfrage sowie eine mögliche Besichtigung persönlich mit Ihnen. "
                 f"Unter welcher Telefonnummer und zu welcher Uhrzeit erreichen wir Sie am besten für einen kurzen Rückruf?\n\n"
-                f"Mit freundlichen Grüßen\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Mit freundlichen Grüßen\nCAR-AGENTS Team"
             )
         return subj_out, body
 
@@ -386,7 +386,7 @@ def build_draft_reply(
                 f"To prepare our personal consultation, could you briefly share the following details?\n"
                 f"{bullets}\n\n"
                 f"(Optional details such as mileage, price expectation, or VIN are also welcome.)\n\n"
-                f"Best regards,\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Best regards,\nCAR-AGENTS Team"
             )
         else:
             body = (
@@ -395,7 +395,7 @@ def build_draft_reply(
                 f"Zur Vorbereitung unseres persönlichen Gesprächs bitten wir Sie noch kurz um folgende Angaben:\n"
                 f"{bullets}\n\n"
                 f"(Weitere Angaben wie Kilometerstand, Preisvorstellung oder FIN können Sie gerne optional ergänzen.)\n\n"
-                f"Mit freundlichen Grüßen\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Mit freundlichen Grüßen\nCAR-AGENTS Team"
             )
         return subj_out, body
 
@@ -410,7 +410,7 @@ def build_draft_reply(
                 f"Thank you for your vehicle sourcing inquiry with CAR-AGENTS.\n\n"
                 f"So that we can prepare effectively for a personal call, please let us know:\n"
                 f"{bullets}\n\n"
-                f"Best regards,\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Best regards,\nCAR-AGENTS Team"
             )
         else:
             body = (
@@ -418,7 +418,7 @@ def build_draft_reply(
                 f"vielen Dank für Ihre Suchanfrage bei CAR-AGENTS!\n\n"
                 f"Damit wir uns optimal auf ein persönliches Gespräch vorbereiten können, teilen Sie uns bitte noch kurz mit:\n"
                 f"{bullets}\n\n"
-                f"Mit freundlichen Grüßen\nCAR-AGENTS Team\ninfo@car-agents.de | www.car-agents.de"
+                f"Mit freundlichen Grüßen\nCAR-AGENTS Team"
             )
         return subj_out, body
 

@@ -99,7 +99,7 @@ export default function BlockedSendersModal({
             </div>
             <div className="blocker-header-text">
               <h3 id="blocker-modal-title" className="modal-title">
-                Blocked Senders &amp; Strato Spam Sync
+                Blocked Senders
               </h3>
               <p className="blocker-header-subtitle">
                 Route unwanted addresses or domains straight to Suspected Spam
@@ -168,32 +168,6 @@ export default function BlockedSendersModal({
                 <span>{busy ? 'Blocking…' : 'Block'}</span>
               </button>
             </div>
-
-            <label className="blocker-sync-option">
-              <input
-                type="checkbox"
-                className="blocker-checkbox-native"
-                checked={syncStrato}
-                onChange={(e) => onSyncStratoChange?.(e.target.checked)}
-              />
-              <span className="blocker-sync-icon" aria-hidden="true">
-                <FolderSync size={15} strokeWidth={2} />
-              </span>
-              <span className="blocker-sync-copy">
-                <span className="blocker-sync-title">
-                  Sync with Strato Webmail Spam folder
-                </span>
-                <span className="blocker-sync-desc">
-                  Also move existing &amp; future matching emails out of your Strato inbox
-                </span>
-              </span>
-              <span
-                className={`blocker-switch ${syncStrato ? 'is-on' : ''}`}
-                aria-hidden="true"
-              >
-                <span className="blocker-switch-thumb" />
-              </span>
-            </label>
           </form>
 
           {/* Active Rules Section */}
@@ -280,13 +254,7 @@ export default function BlockedSendersModal({
                             <span className="blocker-rule-kind">
                               {isEmail ? 'Address' : 'Domain'}
                             </span>
-                            {isStratoSynced ? (
-                              <span className="blocker-sync-badge is-synced">
-                                Strato Spam Sync
-                              </span>
-                            ) : (
-                              <span className="blocker-sync-badge">CRM Only</span>
-                            )}
+                            <span className="blocker-sync-badge">CRM Rule</span>
                           </div>
                         </div>
                       </div>

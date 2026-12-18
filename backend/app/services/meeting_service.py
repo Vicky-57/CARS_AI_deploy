@@ -415,8 +415,10 @@ def _send_ics_invite(meeting: Dict) -> bool:
     msg.attach(part)
 
     try:
-        smtp_host = getattr(settings, "SMTP_HOST", "smtp.strato.de")
-        smtp_port = int(getattr(settings, "SMTP_PORT", 465))
+        smtp_host = getattr(settings, "SMTP_HOST", "")
+        smtp_port = int(getattr(settings, "SMTP_PORT", 465) or 465)
+        if not smtp_host:
+            return False
         with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
             server.login(smtp_user, smtp_pass)
             server.send_message(msg)

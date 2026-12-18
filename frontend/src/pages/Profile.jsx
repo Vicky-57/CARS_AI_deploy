@@ -343,7 +343,7 @@ function AppConnectionsTab() {
                 <HardDrive size={15} color="var(--text-secondary)" />
                 <div>
                   <div style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-primary)' }}>Google Drive</div>
-                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Contracts &amp; customer folders</div>
+                  <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>Document &amp; customer folders</div>
                 </div>
               </div>
               <span className={`badge ${googleStatus.drive_connected ? 'badge-success' : 'badge-neutral'}`} style={{ fontSize: '0.68rem' }}>
